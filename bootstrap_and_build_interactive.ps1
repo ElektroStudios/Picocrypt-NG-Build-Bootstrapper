@@ -1,0 +1,934 @@
+﻿<#PSScriptInfo
+.VERSION 1.0
+#>
+
+# Copyright 2026 ElektroStudios contributors.
+
+# SPDX-License-Identifier: MIT
+
+#Requires -Version 5.1
+
+<#
+.SYNOPSIS
+    Acquires dependencies and builds Picocrypt NG for Windows x64.
+.DESCRIPTION
+    Standalone Windows PowerShell 5.1 bootstrapper. Clones official sources or
+    builds an existing checkout, provisions an isolated Go/MinGW toolchain when
+    needed, and publishes validated binaries to a timestamped output folder.
+    Reuses compatible installed tools and cached dependencies before provisioning.
+.PARAMETER RepoDir
+    Existing Picocrypt NG checkout. It is not updated or switched.
+.PARAMETER BaseDir
+    Toolchain cache directory. Defaults to picocrypt-ng-toolchain beside the source checkout.
+.PARAMETER DistDir
+    Build output parent. Defaults to picocrypt-ng-build beside the source checkout.
+.PARAMETER Targets
+    GUI, CLI, Both or All (All additionally builds the NSIS installer).
+    Omit for interactive selection; -Target is an alias.
+.PARAMETER UpdateSource
+    Fast-forward only a clean standalone clone from the official main branch.
+.PARAMETER NoInstall
+    Reject missing build tools instead of downloading or installing them.
+.PARAMETER AssumeYes
+    Skip the initial confirmation. Requires an explicit -Targets value.
+.PARAMETER NoPause
+    Do not pause at the end when running interactively.
+.PARAMETER Compress
+    Optionally compress GUI and CLI with the upstream-pinned UPX version.
+#>
+[CmdletBinding()]
+param(
+    [string] $RepoDir = '',
+    [string] $BaseDir = '',
+    [string] $DistDir = '',
+    [Alias('Target')]
+    [ValidateSet('GUI','CLI','Both','All')] [string] $Targets = '',
+    [switch] $UpdateSource,
+    [switch] $NoInstall,
+    [switch] $AssumeYes,
+    [switch] $NoPause,
+    [switch] $Compress
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$script:originalPath = $env:Path
+$script:originalTls = [Net.ServicePointManager]::SecurityProtocol
+$script:originalProgress = $ProgressPreference
+$script:originalConsoleOutputEncoding = [Console]::OutputEncoding
+$consoleEncodingChanged = $false
+$PSNativeCommandUseErrorActionPreference = $false
+$cacheLock = $null
+$sourceLock = $null
+$script:originalEnvironment = @{}
+foreach ($name in @('CC','CGO_ENABLED','GOOS','GOARCH','GOAMD64','GOTOOLCHAIN','GOROOT','GOCACHE','GOMODCACHE','GOFLAGS','GOWORK','GOENV')) {
+    $script:originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+$script:sourceURL = 'https://github.com/Picocrypt-NG/Picocrypt-NG.git'
+$script:upstreamBranch = 'main'
+$script:temporaryPaths = New-Object System.Collections.Generic.List[string]
+$script:success = $false
+$script:wasCancelled = $false
+
+function Step([string] $Message) {
+    Write-Host "`n=== $Message ===" -ForegroundColor Cyan
+}
+
+function Require-File([string] $Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Required file missing: $Path"
+    }
+}
+
+function Invoke-Native([string] $Executable, [string[]] $Arguments, [string] $WorkingDirectory = '') {
+    Require-File $Executable
+    $pushed = $false
+    try {
+        if ($WorkingDirectory) { Push-Location -LiteralPath $WorkingDirectory; $pushed = $true }
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $Executable @Arguments | Out-Host
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        if ($code -ne 0) {
+            throw "Command failed ($code): $Executable $($Arguments -join ' ')"
+        }
+    } finally {
+        if ($pushed) { Pop-Location }
+    }
+}
+
+function Capture([string] $Executable, [string[]] $Arguments) {
+    Require-File $Executable
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $lines = @(& $Executable @Arguments 2>$null)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    if ($code -ne 0) { throw "Command failed ($code): $Executable $($Arguments -join ' ')" }
+    return ($lines -join "`n").Trim()
+}
+
+function Find-Exe([string] $Name) {
+    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $command) { return '' }
+    return [string] $command.Source
+}
+
+function Refresh-Path {
+    $items = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'), [Environment]::GetEnvironmentVariable('Path','User'))
+    $env:Path = (($items -join ';') -split ';' | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';'
+}
+
+function Resolve-FullPath([string] $Path) {
+    return [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
+
+function Get-ParentDirectory([string] $Path) {
+    $fullPath = Resolve-FullPath $Path
+    $rootPath = [IO.Path]::GetPathRoot($fullPath)
+    if ($fullPath.TrimEnd('\', '/') -ieq $rootPath.TrimEnd('\', '/')) {
+        return $rootPath
+    }
+    $parent = [IO.Path]::GetDirectoryName($fullPath.TrimEnd('\', '/'))
+    if ([string]::IsNullOrWhiteSpace($parent)) { throw "Cannot determine parent directory: $fullPath" }
+    return $parent
+}
+
+function Assert-SafeDirectory([string] $Path) {
+    $current = Resolve-FullPath $Path
+    while ($current) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Expected an ordinary directory (not a junction or symbolic link): $current"
+            }
+        }
+        $parent = Get-ParentDirectory $current
+        if ($parent -ieq $current) { break }
+        $current = $parent
+    }
+}
+
+function Ensure-Directory([string] $Path) {
+    Assert-SafeDirectory $Path
+    [void] [IO.Directory]::CreateDirectory((Resolve-FullPath $Path))
+}
+
+function Is-Within([string] $Child, [string] $Parent) {
+    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd('\', '/')
+    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd('\', '/')
+    return ($childPath -ieq $parentPath -or
+        $childPath.StartsWith($parentPath + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Validate-Source([string] $Directory) {
+    foreach ($relative in @('VERSION','src/go.mod','src/go.sum','src/cmd/picocrypt','dist/windows/gui_resources.rc','dist/windows/versioninfo.rc','dist/windows/installer.nsi')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Directory $relative))) {
+            throw "Not a supported Picocrypt NG checkout; missing $relative in $Directory"
+        }
+    }
+}
+
+function Find-WorkingWinGet {
+    $candidates = @((Find-Exe 'winget.exe'), (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'))
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try { if ((Capture $candidate @('--version')) -match '^v?\d+\.\d+') { return $candidate } }
+        catch { Write-Verbose $_.Exception.Message }
+    }
+    return ''
+}
+
+function Ensure-WinGet {
+    Refresh-Path
+    $exe = Find-WorkingWinGet
+    if ($exe) { return $exe }
+    if ($NoInstall) { throw 'WinGet missing and -NoInstall specified.' }
+    Step 'Recovering or installing WinGet'
+    $command = Get-Command Add-AppxPackage -ErrorAction SilentlyContinue
+    if ($null -ne $command -and $command.Parameters.ContainsKey('RegisterByFamilyName')) {
+        try { Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' | Out-Null }
+        catch { Write-Verbose $_.Exception.Message }
+    }
+    Refresh-Path
+    $exe = Find-WorkingWinGet
+    if ($exe) { return $exe }
+    if ([Environment]::OSVersion.Version.Build -lt 17763) { throw 'WinGet requires Windows 10 1809 or later.' }
+    $repository = Get-PSRepository -Name PSGallery -ErrorAction Stop
+    if ($repository.SourceLocation.TrimEnd('/') -notin @('https://www.powershellgallery.com/api/v2','https://powershellgallery.com/api/v2')) {
+        throw 'PowerShell Gallery repository has an unexpected URL; refusing automatic bootstrap.'
+    }
+    $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
+    if ($null -eq $module) {
+        $provider = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' } | Select-Object -First 1
+        if ($null -eq $provider) { Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force | Out-Null }
+        Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false
+        $module = Get-Module -ListAvailable -Name Microsoft.WinGet.Client | Sort-Object Version -Descending | Select-Object -First 1
+    }
+    if ($null -eq $module) { throw 'Could not install Microsoft.WinGet.Client.' }
+    Import-Module $module.Path -ErrorAction Stop
+    $repair = Get-Command 'Microsoft.WinGet.Client\Repair-WinGetPackageManager' -ErrorAction Stop
+    if (-not $repair.Parameters.ContainsKey('Latest')) { throw 'WinGet.Client does not support -Latest.' }
+    & $repair -Latest | Out-Host
+    Refresh-Path
+    $exe = Find-WorkingWinGet
+    if (-not $exe) { throw 'WinGet bootstrap failed. Verify App Installer registration and Windows policies.' }
+    return $exe
+}
+
+function Ensure-Git {
+    Refresh-Path
+    $candidates = @((Find-Exe 'git.exe'), (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'))
+    foreach ($exe in $candidates) {
+        if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        try { if ((Capture $exe @('--version')) -match '^git version ') { return $exe } }
+        catch { Write-Verbose $_.Exception.Message }
+    }
+    if ($NoInstall) { throw 'Git not found. Installation disabled by -NoInstall.' }
+    $winget = Ensure-WinGet
+    Step 'Installing Git'
+    $arguments = @('install','--id','Git.Git','--exact','--source','winget','--architecture','x64','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements','--no-upgrade')
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $winget @arguments | Out-Host
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previous }
+    if ($code -notin @(0, -1978335135)) { throw "Git installation through WinGet failed ($code)." }
+    Refresh-Path
+    foreach ($exe in @((Find-Exe 'git.exe'), (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'))) {
+        if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            try { if ((Capture $exe @('--version')) -match '^git version ') { return $exe } }
+            catch { Write-Verbose $_.Exception.Message }
+        }
+    }
+    throw 'Git installation finished but git.exe is still unavailable.'
+}
+
+function Assert-SafeStandalone([string] $Git, [string] $Directory) {
+    Validate-Source $Directory
+    $top = Capture $Git @('-C',$Directory,'rev-parse','--show-toplevel')
+    if ((Resolve-FullPath $top) -ine (Resolve-FullPath $Directory)) { throw "Not a Git repository root: $Directory" }
+    $origin = Capture $Git @('-C',$Directory,'remote','get-url','origin')
+    if ($origin -notmatch '^(?i:https://github\.com/Picocrypt-NG/Picocrypt-NG(?:\.git)?|git@github\.com:Picocrypt-NG/Picocrypt-NG\.git)$') {
+        throw "Unexpected standalone clone origin: $origin"
+    }
+    $branch = Capture $Git @('-C',$Directory,'symbolic-ref','--short','HEAD')
+    if ($branch -cne $script:upstreamBranch) { throw "Refusing to update checkout on branch $branch; expected main." }
+}
+
+function Ensure-Source([string] $Directory, [bool] $Standalone, [bool] $Update) {
+    if (-not $Standalone) {
+        if ($Update) { throw '-UpdateSource is only valid for a standalone checkout.' }
+        Validate-Source $Directory
+        return
+    }
+    $git = Ensure-Git
+    if (-not (Test-Path -LiteralPath $Directory)) {
+        Step 'Cloning official Picocrypt NG sources'
+        $parent = Get-ParentDirectory $Directory
+        Ensure-Directory $parent
+        $cloneStage = Join-Path $parent ('.picocrypt-ng-clone-' + [guid]::NewGuid().ToString('N'))
+        $script:temporaryPaths.Add($cloneStage)
+        Invoke-Native $git @('clone','--branch',$script:upstreamBranch,'--recurse-submodules','--',$script:sourceURL,$cloneStage)
+        Assert-SafeStandalone $git $cloneStage
+        [IO.Directory]::Move($cloneStage, $Directory)
+        return
+    }
+    Assert-SafeStandalone $git $Directory
+    if ($Update) {
+        if (Capture $git @('-C',$Directory,'status','--porcelain','--untracked-files=normal')) {
+            throw 'Cannot update a dirty checkout. No changes were discarded.'
+        }
+        Step 'Updating the official checkout'
+        Invoke-Native $git @('-C',$Directory,'fetch','--tags','origin',$script:upstreamBranch)
+        Invoke-Native $git @('-C',$Directory,'merge-base','--is-ancestor','HEAD','FETCH_HEAD')
+        Invoke-Native $git @('-C',$Directory,'merge','--ff-only','FETCH_HEAD')
+        Invoke-Native $git @('-C',$Directory,'submodule','update','--init','--recursive')
+    } else { Write-Host "Reusing checkout: $Directory" }
+}
+
+function Download-Verified([string] $URL, [string] $Archive, [string] $ExpectedSHA256) {
+    if ($ExpectedSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw "Invalid expected SHA-256 for $Archive" }
+    Ensure-Directory (Get-ParentDirectory $Archive)
+    if (Test-Path -LiteralPath $Archive -PathType Leaf) {
+        if ((Get-Item -LiteralPath $Archive -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked cached archive: $Archive" }
+        $digest = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
+        if ($digest -ieq $ExpectedSHA256) { return }
+        throw "Cached archive hash mismatch; remove manually after inspection: $Archive"
+    }
+    if ($NoInstall) { throw "Required download missing and -NoInstall specified: $Archive" }
+    $partial = "$Archive.partial-$([guid]::NewGuid().ToString('N'))"
+    $script:temporaryPaths.Add($partial)
+    $failure = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Write-Host "Downloading ($attempt/3): $URL"
+            Invoke-WebRequest -Uri $URL -OutFile $partial -UseBasicParsing -TimeoutSec 900 -ErrorAction Stop | Out-Null
+            $actual = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
+            if ($actual -ine $ExpectedSHA256) {
+                throw "Checksum mismatch for $URL (expected $ExpectedSHA256, actual $actual)"
+            }
+            [IO.File]::Move($partial, $Archive)
+            return
+        } catch {
+            $failure = $_
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            if ($_.Exception.Message -like 'Checksum mismatch*') { throw }
+            if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
+        }
+    }
+    throw "Download failed after 3 attempts: $URL. $($failure.Exception.Message)"
+}
+
+function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $ProbeRelative) {
+    Assert-SafeDirectory $Destination
+    if (Test-Path -LiteralPath $Destination) {
+        Require-File (Join-Path $Destination $ProbeRelative)
+        return
+    }
+    $stage = $Destination + '.stage-' + [guid]::NewGuid().ToString('N')
+    $script:temporaryPaths.Add($stage)
+    [void] (New-Item -ItemType Directory -Path $stage)
+    Expand-Archive -LiteralPath $Archive -DestinationPath $stage -ErrorAction Stop
+    Require-File (Join-Path $stage $ProbeRelative)
+    [IO.Directory]::Move($stage, $Destination)
+}
+
+function Get-RequiredGoVersion([string] $Root) {
+    $modulePath = Join-Path $Root 'src\go.mod'
+    $actionPath = Join-Path $Root '.github\actions\build-windows\action.yml'
+    $content = [IO.File]::ReadAllText($modulePath)
+    $minimum = Read-UniqueValue $content '(?m)^go[ \t]+(\d+\.\d+(?:\.\d+)?)[ \t]*\r?$' 'Go module minimum version'
+    $action = [IO.File]::ReadAllText($actionPath)
+    $pin = Read-UniqueValue $action '(?m)^\s*go-version[ \t]*:[ \t]*["'']?(\d+\.\d+\.\d+)["'']?[ \t]*(?:#[^\r\n]*)?\r?$' 'Windows build Go version'
+    $minimumVersion = if ($minimum -match '^\d+\.\d+$') { [version]"$minimum.0" } else { [version]$minimum }
+    if ([version]$pin -lt $minimumVersion) { throw "Windows build Go version $pin is below the go.mod minimum $minimum." }
+    $toolchain = [regex]::Matches($content, '(?m)^toolchain[ \t]+([^\r\n]+)')
+    if ($toolchain.Count -gt 1) { throw 'Ambiguous go.mod toolchain directive.' }
+    if ($toolchain.Count -eq 1) {
+        $value = $toolchain[0].Groups[1].Value.Trim()
+        if ($value -ne 'default') {
+            $toolchainVersion = [regex]::Match($value, '^go(\d+\.\d+\.\d+)$')
+            if (-not $toolchainVersion.Success) { throw "Unsupported go.mod toolchain directive: $value" }
+            if ([version]$pin -lt [version]($toolchainVersion.Groups[1].Value)) { throw "Windows build Go version $pin is below the requested toolchain $value." }
+        }
+    }
+    return $pin
+}
+
+function Find-GoVersion([string] $Version, [string[]] $Candidates) {
+    foreach ($exe in ($Candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        try {
+            if ((Capture $exe @('version')) -match "^go version go$([regex]::Escape($Version)) windows/amd64$") { return $exe }
+        } catch { Write-Verbose $_.Exception.Message }
+    }
+    return ''
+}
+
+function Get-GoArchiveSHA256([string] $Version, [string] $Filename) {
+    Step 'Reading official Go release checksums'
+    $releases = @(Invoke-RestMethod -Uri 'https://go.dev/dl/?mode=json&include=all' -TimeoutSec 120 -UseBasicParsing)
+    $matches = @($releases | Where-Object { $_.version -ceq "go$Version" })
+    if ($matches.Count -ne 1) { throw "Go $Version not found unambiguously in the official Go release index." }
+    $files = @($matches[0].files | Where-Object { $_.filename -ceq $Filename -and $_.os -ceq 'windows' -and $_.arch -ceq 'amd64' -and $_.kind -ceq 'archive' })
+    if ($files.Count -ne 1 -or $files[0].sha256 -notmatch '^[a-fA-F0-9]{64}$') {
+        throw "Official Go release metadata lacks the expected Windows x64 archive: $Filename"
+    }
+    return [string] $files[0].sha256
+}
+
+function Ensure-Go([string] $Version, [string] $CacheRoot) {
+    Refresh-Path
+    $cached = Join-Path $CacheRoot "Go-$Version\go\bin\go.exe"
+    $candidates = @(Get-Command 'go.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $candidates += @((Join-Path $env:ProgramFiles 'Go\bin\go.exe'), $cached)
+    $exe = Find-GoVersion $Version $candidates
+    if ($exe) { return $exe }
+    if ($NoInstall) { throw "Go $Version is required; no compatible installation found (-NoInstall)." }
+    $filename = "go$Version.windows-amd64.zip"
+    $digest = Get-GoArchiveSHA256 $Version $filename
+    $zip = Join-Path $CacheRoot ("downloads\" + $filename)
+    Download-Verified "https://go.dev/dl/$filename" $zip $digest
+    Step "Extracting Go $Version"
+    Extract-VerifiedZip $zip (Join-Path $CacheRoot "Go-$Version") 'go\bin\go.exe'
+    $exe = Find-GoVersion $Version @($cached)
+    if (-not $exe) { throw "Go $Version could not be validated after extraction." }
+    return $exe
+}
+
+function Test-Mingw([string] $Directory, [string] $GccVersion, [string] $BinutilsVersion) {
+    $gcc = Join-Path $Directory 'gcc.exe'
+    $windres = Join-Path $Directory 'windres.exe'
+    if (-not (Test-Path -LiteralPath $gcc -PathType Leaf) -or -not (Test-Path -LiteralPath $windres -PathType Leaf)) { return $false }
+    $oldPath = $env:Path
+    try {
+        $env:Path = $Directory + ';' + $oldPath
+        $actualGcc = Capture $gcc @('-dumpfullversion')
+        $target = Capture $gcc @('-dumpmachine')
+        $banner = Capture $windres @('--version')
+        $firstLine = ($banner -split '\r?\n')[0]
+        Write-Host "  Compiler: $Directory"
+        Write-Host "  GCC: $actualGcc; target: $target"
+        Write-Host "  windres: $firstLine"
+        if ($actualGcc -cne $GccVersion -or $target -notmatch '^x86_64-.*mingw32$') {
+            Write-Host "  Rejected: expected GCC $GccVersion targeting Windows x64." -ForegroundColor Yellow
+            return $false
+        }
+        # GNU and WinLibs use different vendor descriptions in the banner.
+        $versionMatch = [regex]::Match($firstLine, '^GNU windres\s+\([^\r\n]+\)\s+([0-9]+\.[0-9]+(?:\.[0-9]+)*)\s*$')
+        if (-not $versionMatch.Success) {
+            Write-Host '  Rejected: unrecognized windres version banner.' -ForegroundColor Yellow
+            return $false
+        }
+        $actualBinutils = $versionMatch.Groups[1].Value
+        if ($actualBinutils -cne $BinutilsVersion) {
+            Write-Host "  Rejected: expected Binutils $BinutilsVersion; detected $actualBinutils." -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host '  Compiler requirements satisfied.' -ForegroundColor Green
+        return $true
+    } catch {
+        Write-Host "  Compiler probe failed: $($_.Exception.Message)" -ForegroundColor Yellow
+        return $false
+    } finally { $env:Path = $oldPath }
+}
+
+function Read-ResourceRequirements([string] $Root) {
+    $path = Join-Path $Root '.github\scripts\build-windows-gui.ps1'
+    Require-File $path
+    $content = [IO.File]::ReadAllText($path)
+    # Upstream stores the detected version in $gccVersion and compares it to a literal.
+    $gcc = [regex]::Matches($content, '\$gccVersion\s+-c?ne\s+''([0-9.]+)''')
+    $binutils = [regex]::Matches($content, '\$binutilsVersion\s*=\s*''([0-9.]+)''')
+    if ($gcc.Count -ne 1 -or $binutils.Count -ne 1) { throw "Cannot resolve compiler requirements from $path (GCC matches: $($gcc.Count); Binutils matches: $($binutils.Count))." }
+    return @{ GCC = $gcc[0].Groups[1].Value; Binutils = $binutils[0].Groups[1].Value }
+}
+
+function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $BinutilsVersion) {
+    $candidates = @(Get-Command 'gcc.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { Get-ParentDirectory $_.Source })
+    $candidates += 'C:\mingw64\bin'
+    $candidates += @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'MinGW-*' | Where-Object { $_.Name -notlike '*.stage-*' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'mingw64\bin' })
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (Test-Mingw $candidate $GccVersion $BinutilsVersion) { return $candidate }
+    }
+    if ($NoInstall) { throw "GCC $GccVersion / Binutils $BinutilsVersion missing (-NoInstall)." }
+    Step "Resolving WinLibs GCC $GccVersion / Binutils $BinutilsVersion"
+    $headers = @{ 'User-Agent' = 'Picocrypt-NG-Build-Bootstrapper'; Accept = 'application/vnd.github+json' }
+    $pattern = '^winlibs-x86_64-posix-seh-gcc-' + [regex]::Escape($GccVersion) + '-mingw-w64ucrt-[0-9.]+-r[0-9]+\.zip$'
+    for ($page = 1; ; $page++) {
+        $response = Invoke-RestMethod -Uri "https://api.github.com/repos/brechtsanders/winlibs_mingw/releases?per_page=100&page=$page" -Headers $headers -UseBasicParsing -TimeoutSec 120
+        $releases = @($response | ForEach-Object { $_ })
+        Write-Host "  Release page ${page}: $($releases.Count) entries"
+        foreach ($release in $releases) {
+            if ($release.draft -or $release.prerelease) { continue }
+            # Release notes can reject a known mismatch before a large download.
+            # They are not a substitute for probing the extracted compiler.
+            $declared = [regex]::Matches([string]$release.body, '(?m)^- GNU Binutils[ \t]+([0-9.]+)[ \t]*\r?$')
+            if ($declared.Count -eq 1 -and $declared[0].Groups[1].Value -cne $BinutilsVersion) { continue }
+            foreach ($asset in @($release.assets | Where-Object { $_.name -match $pattern })) {
+                if (-not $asset.PSObject.Properties['digest'] -or $asset.digest -notmatch '^sha256:([a-fA-F0-9]{64})$') { continue }
+                $digest = $Matches[1]
+                $name = [string]$asset.name
+                $url = [string]$asset.browser_download_url
+                if ($url -notmatch '^https://github\.com/brechtsanders/winlibs_mingw/releases/download/') { throw 'Unexpected WinLibs download URL.' }
+                $destination = Join-Path $CacheRoot ('MinGW-' + [IO.Path]::GetFileNameWithoutExtension($name) + '-' + $digest.Substring(0,12))
+                $cached = Join-Path $destination 'mingw64\bin'
+                if (Test-Path -LiteralPath $destination) {
+                    Assert-SafeDirectory $destination
+                    if (Test-Mingw $cached $GccVersion $BinutilsVersion) { return $cached }
+                    continue
+                }
+                $zip = Join-Path $CacheRoot ("downloads\$digest-$name")
+                Download-Verified $url $zip $digest
+                Step "Checking WinLibs package $name"
+                $probeStage = $destination + '.stage-' + [guid]::NewGuid().ToString('N')
+                $script:temporaryPaths.Add($probeStage)
+                Extract-VerifiedZip $zip $probeStage 'mingw64\bin\gcc.exe'
+                if (Test-Mingw (Join-Path $probeStage 'mingw64\bin') $GccVersion $BinutilsVersion) {
+                    [IO.Directory]::Move($probeStage, $destination)
+                    return $cached
+                }
+                Write-Host 'Package does not match both required compiler versions; trying another release.'
+            }
+        }
+        if ($releases.Count -lt 100) { break }
+    }
+    throw "No verified WinLibs ZIP matches GCC $GccVersion and Binutils $BinutilsVersion. Supply a compatible toolchain on PATH."
+}
+
+function Read-UniqueValue([string] $Content, [string] $Pattern, [string] $Description) {
+    $found = [regex]::Matches($Content, $Pattern)
+    if ($found.Count -ne 1) { throw "Cannot unambiguously resolve $Description from upstream (matches: $($found.Count))." }
+    return $found[0].Groups[1].Value
+}
+
+function Find-NSIS([string] $Cached, [string] $Pattern) {
+    $candidates = @(Get-Command 'makensis.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    foreach ($directory in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs'))) {
+        if ($directory) { $candidates += Join-Path $directory 'NSIS\makensis.exe' }
+    }
+    foreach ($key in @('HKLM:\SOFTWARE\NSIS','HKLM:\SOFTWARE\WOW6432Node\NSIS','HKCU:\SOFTWARE\NSIS')) {
+        if (Test-Path -LiteralPath $key) {
+            $directory = (Get-Item -LiteralPath $key).GetValue('')
+            if ($directory) { $candidates += Join-Path $directory 'makensis.exe' }
+        }
+    }
+    $candidates += $Cached
+    foreach ($exe in ($candidates | Select-Object -Unique)) {
+        if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        try {
+            $actual = Capture $exe @('-VERSION')
+            if ($actual -match $Pattern) {
+                Write-Host "NSIS: $actual ($exe)"
+                return $exe
+            }
+            Write-Host "Skipping NSIS $actual ($exe): version mismatch."
+        } catch { Write-Warning $_.Exception.Message }
+    }
+    return ''
+}
+
+function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
+    $content = [IO.File]::ReadAllText((Join-Path $Root '.github\scripts\install-nsis.ps1'))
+    $url = Read-UniqueValue $content '(https://downloads\.sourceforge\.net/project/nsis/NSIS%203/[0-9.]+/nsis-[0-9.]+\.zip)' 'NSIS archive URL'
+    $digest = Read-UniqueValue $content '\$expectedHash\s*=\s*[''\"]([a-fA-F0-9]{64})[''\"]' 'NSIS SHA-256'
+    $version = Read-UniqueValue $url '/nsis-([0-9.]+)\.zip$' 'NSIS version'
+    $destination = Join-Path $CacheRoot "NSIS-$version"
+    $relative = "nsis-$version\makensis.exe"
+    $cached = Join-Path $destination $relative
+    $pattern = '^v?' + [regex]::Escape($version) + '(?:\s|$)'
+    $zip = Join-Path $CacheRoot "downloads\nsis-$version.zip"
+    $exe = Find-NSIS $cached $pattern
+    if ($exe) { return $exe }
+    if (-not $NoInstall -and -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+        Step "Installing NSIS $version through WinGet"
+        try {
+            $winget = Ensure-WinGet
+            Invoke-Native $winget @('install','--id','NSIS.NSIS','--exact','--version',$version,'--source','winget','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements','--no-upgrade')
+        } catch { Write-Warning $_.Exception.Message }
+        Refresh-Path
+        $exe = Find-NSIS $cached $pattern
+        if ($exe) { return $exe }
+        Write-Warning 'WinGet did not provide the required NSIS version. Trying the verified portable archive.'
+    }
+    if (Test-Path -LiteralPath $destination) { throw "Cached NSIS kit invalid: $destination" }
+    if ($NoInstall) { throw "NSIS $version missing (-NoInstall)." }
+    if (Test-Path -LiteralPath $zip -PathType Leaf) {
+        Download-Verified $url $zip $digest
+    } else {
+        $curl = Find-Exe 'curl.exe'
+        if (-not $curl) { throw 'curl.exe is required for SourceForge downloads. Install NSIS manually or supply the verified ZIP.' }
+        Ensure-Directory (Get-ParentDirectory $zip)
+        $partial = "$zip.partial-$([guid]::NewGuid().ToString('N'))"
+        $script:temporaryPaths.Add($partial)
+        $urls = @($url, ($url + '?download'), ($url -replace '^https://downloads\.sourceforge\.net/', 'https://master.dl.sourceforge.net/'))
+        $verified = $false
+        foreach ($candidate in $urls) {
+            Write-Host "Downloading NSIS: $candidate"
+            try {
+                Invoke-Native $curl @('--fail','--location','--silent','--show-error','--retry','2','--connect-timeout','20','--max-time','300','--proto','=https','--proto-redir','=https','--user-agent','Mozilla/5.0','--output',$partial,'--write-out','HTTP %{http_code}; type: %{content_type}; bytes: %{size_download}\n',$candidate)
+                $stream = [IO.File]::OpenRead($partial)
+                try {
+                    $header = New-Object byte[] 4
+                    $count = $stream.Read($header, 0, 4)
+                } finally { $stream.Dispose() }
+                if ($count -ne 4 -or [BitConverter]::ToString($header) -ne '50-4B-03-04') {
+                    throw "Response is not a ZIP archive (signature: $([BitConverter]::ToString($header)))."
+                }
+                $actual = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
+                if ($actual -ine $digest) { throw "ZIP checksum mismatch: expected $digest; actual $actual" }
+                [IO.File]::Move($partial, $zip)
+                $verified = $true
+                break
+            } catch {
+                if ($_.Exception.Message -like 'ZIP checksum mismatch:*') { throw }
+                Write-Warning $_.Exception.Message
+                Write-Host ''
+            } finally {
+                if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+            }
+        }
+        if (-not $verified) {
+            throw "NSIS download failed. Install NSIS $version from https://nsis.sourceforge.io/Download or save the official ZIP to $zip (required SHA-256: $digest), then rerun."
+        }
+    }
+    Step "Extracting NSIS $version"
+    Extract-VerifiedZip $zip $destination $relative
+    if ((Capture $cached @('-VERSION')) -notmatch $pattern) { throw 'Extracted NSIS has unexpected version.' }
+    return $cached
+}
+
+function Ensure-UPX([string] $CacheRoot, [string] $Root) {
+    $content = [IO.File]::ReadAllText((Join-Path $Root '.github\actions\build-windows\action.yml'))
+    $url = Read-UniqueValue $content '(https://github\.com/upx/upx/releases/download/v[0-9.]+/upx-[0-9.]+-win64\.zip)' 'UPX archive URL'
+    $digest = Read-UniqueValue $content '(?m)^\s*UPX_SHA256:\s*([a-fA-F0-9]{64})\s*$' 'UPX SHA-256'
+    $version = Read-UniqueValue $url '/upx-([0-9.]+)-win64\.zip$' 'UPX version'
+    $destination = Join-Path $CacheRoot "UPX-$version"
+    $relative = "upx-$version-win64\upx.exe"
+    $cached = Join-Path $destination $relative
+    $pattern = '^upx\s+' + [regex]::Escape($version) + '(?:\s|$)'
+    $candidates = @(Get-Command 'upx.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $candidates += $cached
+    foreach ($exe in ($candidates | Select-Object -Unique)) {
+        if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        try { if ((Capture $exe @('--version')) -match $pattern) { return $exe } } catch { Write-Verbose $_.Exception.Message }
+    }
+    if (Test-Path -LiteralPath $destination) { throw "Cached UPX kit invalid: $destination" }
+    if ($NoInstall) { throw "UPX $version missing (-NoInstall)." }
+    $zip = Join-Path $CacheRoot "downloads\upx-$version-win64.zip"
+    Download-Verified $url $zip $digest
+    Extract-VerifiedZip $zip $destination $relative
+    if ((Capture $cached @('--version')) -notmatch $pattern) { throw 'Extracted UPX has unexpected version.' }
+    return $cached
+}
+
+function Build-GUI([string] $Root, [string] $Go, [string] $MingwBin, [string] $Output, [string] $Version) {
+    Step 'Compiling Windows GUI resources and application'
+    Assert-SafeDirectory (Join-Path $Root 'src\cmd\picocrypt')
+    $object = Join-Path $Root 'src\cmd\picocrypt\gui_windows_amd64.syso'
+    if (Test-Path -LiteralPath $object) { throw "Refusing to replace existing resource object: $object" }
+    $scratch = Join-Path $script:cacheRoot ('.resources-' + [guid]::NewGuid().ToString('N'))
+    $script:temporaryPaths.Add($scratch)
+    [void] (New-Item -ItemType Directory -Path $scratch)
+    $windres = Join-Path $MingwBin 'windres.exe'
+    $gcc = Join-Path $MingwBin 'gcc.exe'
+    $compiled = Join-Path $scratch 'resources.syso'
+    $preprocessor = '"' + $gcc + '" -E -xc -DRC_INVOKED'
+    Invoke-Native $windres @('--input','gui_resources.rc','--output',$compiled,'--output-format=coff','--target=pe-x86-64','--preprocessor',$preprocessor) (Join-Path $Root 'dist\windows')
+    [IO.File]::Move($compiled, $object)
+    try {
+        Invoke-Native $Go @('build','-v','-tags','migrated_fynedo','-ldflags','-s -w -H=windowsgui -extldflags=-static','-o',$Output,'./cmd/picocrypt') (Join-Path $Root 'src')
+        Require-File $Output
+        $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($Output)
+        if ($versionInfo.ProductName -cne 'Picocrypt NG' -or $versionInfo.FileVersion -cne $Version) {
+            throw "Unexpected executable metadata: ProductName=$($versionInfo.ProductName), FileVersion=$($versionInfo.FileVersion), expected $Version"
+        }
+    } finally {
+        Remove-Item -LiteralPath $object -Force -ErrorAction Stop
+    }
+}
+
+function Build-CLI([string] $Root, [string] $Go, [string] $Output) {
+    Step 'Compiling Windows CLI'
+    Invoke-Native $Go @('build','-v','-tags','cli','-ldflags','-s -w -extldflags=-static','-o',$Output,'./cmd/picocrypt') (Join-Path $Root 'src')
+    Require-File $Output
+}
+
+function Build-Installer([string] $Root, [string] $Makensis, [string] $Stage, [string] $Version) {
+    Step 'Building NSIS installer using upstream installer.nsi'
+    Assert-SafeDirectory (Join-Path $Root 'src')
+    Assert-SafeDirectory (Join-Path $Root 'dist\windows')
+    $inputs = @(
+        @{ Destination = (Join-Path $Root 'src\Picocrypt-NG-portable.exe'); Source = (Join-Path $Stage 'Picocrypt-NG-portable.exe') },
+        @{ Destination = (Join-Path $Root 'src\Picocrypt-NG-cli.exe'); Source = (Join-Path $Stage 'Picocrypt-NG-cli.exe') }
+    )
+    $generated = Join-Path $Root 'dist\windows\Picocrypt-NG-Setup.exe'
+    $changes = New-Object System.Collections.ArrayList
+    $scratch = Join-Path $script:cacheRoot ('.nsis-backup-' + [guid]::NewGuid().ToString('N'))
+    $script:temporaryPaths.Add($scratch)
+    [void] (New-Item -ItemType Directory -Path $scratch)
+    try {
+        $paths = @($inputs | ForEach-Object { $_.Destination }) + @($generated)
+        for ($i = 0; $i -lt $paths.Count; $i++) {
+            $path = $paths[$i]
+            $backup = Join-Path $scratch "$i.backup"
+            if (Test-Path -LiteralPath $path) {
+                $existing = Get-Item -LiteralPath $path -Force
+                if ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Refusing to replace non-regular installer artifact: $path"
+                }
+                Move-Item -LiteralPath $path -Destination $backup -ErrorAction Stop
+                [void] $changes.Add(@{ Destination = $path; Backup = $backup })
+            } else {
+                [void] $changes.Add(@{ Destination = $path; Backup = '' })
+            }
+        }
+        foreach ($input in $inputs) {
+            Require-File $input.Source
+            Copy-Item -LiteralPath $input.Source -Destination $input.Destination -ErrorAction Stop
+        }
+        $installer = Join-Path $Root 'dist\windows\installer.nsi'
+        Invoke-Native $Makensis @('-WX','-V4',"-DVERSION=$Version",$installer) $Root
+        Require-File $generated
+        $bytes = (Get-Item -LiteralPath $generated).Length
+        if ($bytes -lt 1MB -or $bytes -gt 100MB) { throw "Installer suspicious size: $bytes bytes" }
+        Copy-Item -LiteralPath $generated -Destination (Join-Path $Stage 'Picocrypt-NG-Setup.exe') -ErrorAction Stop
+    } finally {
+        $recoveryErrors = New-Object System.Collections.Generic.List[string]
+        foreach ($change in $changes) {
+            try {
+                if (Test-Path -LiteralPath $change.Destination) {
+                    $current = Get-Item -LiteralPath $change.Destination -Force
+                    if ($current.PSIsContainer -or ($current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw "Refusing to remove non-regular recovery path: $($change.Destination)"
+                    }
+                    Remove-Item -LiteralPath $change.Destination -Force -ErrorAction Stop
+                }
+                if ($change.Backup) {
+                    Move-Item -LiteralPath $change.Backup -Destination $change.Destination -ErrorAction Stop
+                }
+            } catch {
+                $recoveryErrors.Add("$($change.Destination): $($_.Exception.Message)")
+            }
+        }
+        if ($recoveryErrors.Count -gt 0) {
+            [void] $script:temporaryPaths.Remove($scratch)
+            throw "Could not restore pre-existing source artifacts; backups are retained in $scratch. $($recoveryErrors -join '; ')"
+        }
+    }
+}
+
+function Publish-Build([string] $Root, [string] $Stage, [string] $Final, [string] $Version, [string] $Go, [string] $Gcc, [string] $Mode) {
+    Step 'Validating artifacts and writing build manifest'
+    $artifacts = @(Get-ChildItem -LiteralPath $Stage -File -Filter '*.exe' | Sort-Object Name)
+    $expected = @()
+    if ($Mode -in @('GUI','Both','All')) { $expected += 'Picocrypt-NG-portable.exe' }
+    if ($Mode -in @('CLI','Both','All')) { $expected += 'Picocrypt-NG-cli.exe' }
+    if ($Mode -eq 'All') { $expected += 'Picocrypt-NG-Setup.exe' }
+    if (Compare-Object @($expected | Sort-Object) @($artifacts | ForEach-Object { $_.Name })) {
+        throw 'Generated executable set does not match the selected targets.'
+    }
+    $metadata = @(
+        'Picocrypt NG build bootstrapper',
+        "Source: $Root",
+        "Version: $Version",
+        "Targets: $Mode",
+        "Go: $(Capture $Go @('version'))",
+        "GCC: $(Capture $Gcc @('-dumpfullversion'))",
+        "Binutils: $((Capture (Join-Path (Get-ParentDirectory $Gcc) 'windres.exe') @('--version')) -split '\r?\n' | Select-Object -First 1)",
+        "UPX compression: $([bool]$Compress)",
+        "Build timestamp UTC: $([DateTime]::UtcNow.ToString('o'))"
+    )
+    $git = Find-Exe 'git.exe'
+    if ($git -and (Test-Path -LiteralPath (Join-Path $Root '.git'))) {
+        try { $metadata += "Commit: $(Capture $git @('-C',$Root,'rev-parse','HEAD'))" }
+        catch { Write-Verbose $_.Exception.Message }
+    }
+    foreach ($artifact in $artifacts) {
+        if ($artifact.Length -lt 1024) { throw "Unexpectedly small output: $($artifact.Name)" }
+        $stream = [IO.File]::OpenRead($artifact.FullName)
+        try {
+            if ($stream.ReadByte() -ne 0x4D -or $stream.ReadByte() -ne 0x5A) { throw "Invalid executable header: $($artifact.Name)" }
+        } finally { $stream.Dispose() }
+        $hash = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $metadata += "$($artifact.Name): $($artifact.Length) bytes; SHA256=$hash"
+    }
+    [IO.File]::WriteAllLines((Join-Path $Stage 'build-info.txt'), [string[]]$metadata, ([System.Text.UTF8Encoding]::new($false)))
+    [IO.Directory]::Move($Stage, $Final)
+    Step 'Build completed'
+    Write-Host "Output: $Final" -ForegroundColor Green
+    foreach ($artifact in $artifacts) { Write-Host "  $($artifact.Name)" }
+}
+
+try {
+    if (-not [Environment]::Is64BitProcess -or [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+        throw 'This bootstrapper requires 64-bit Windows PowerShell 5.1+ on Windows 10/11.'
+    }
+    if ([Environment]::OSVersion.Version.Build -lt 10240) { throw 'Windows 10 or later is required.' }
+    [Net.ServicePointManager]::SecurityProtocol = $script:originalTls -bor [Net.SecurityProtocolType]::Tls12
+    $ProgressPreference = 'SilentlyContinue'
+
+    if ($AssumeYes -and -not $PSBoundParameters.ContainsKey('Targets')) { throw '-AssumeYes requires -Targets.' }
+    if (-not $PSBoundParameters.ContainsKey('Targets')) {
+        if ([Console]::IsInputRedirected) { throw 'Interactive target selection requires a console. Specify -Targets.' }
+        Write-Host "`nSelect build target:" -ForegroundColor Cyan
+        Write-Host '  [1] Portable GUI'
+        Write-Host '  [2] CLI only'
+        Write-Host '  [3] Portable GUI + CLI'
+        Write-Host '  [4] All (GUI + CLI + NSIS installer)'
+        Write-Host "`n  [0] Exit"
+        do { $choice = Read-Host 'Select an option [0-4]' } while ($choice -notmatch '^[0-4]$')
+        if ($choice -eq '0') { $script:wasCancelled = $true; exit 0 }
+        $Targets = @('Exit','GUI','CLI','Both','All')[[int]$choice]
+    }
+    $scriptRoot = $PSScriptRoot
+    $standalone = $false
+    if ($RepoDir) {
+        $root = Resolve-FullPath $RepoDir
+    } elseif (Test-Path -LiteralPath (Join-Path $scriptRoot 'src\go.mod')) {
+        $root = $scriptRoot
+    } else {
+        $standalone = $true
+        $root = Join-Path $scriptRoot 'Picocrypt-NG'
+    }
+    $storageRoot = if ($standalone) { $scriptRoot } else { Get-ParentDirectory $root }
+    $script:cacheRoot = if ($BaseDir) { Resolve-FullPath $BaseDir } else { Join-Path $storageRoot 'picocrypt-ng-toolchain' }
+    $outputRoot = if ($DistDir) { Resolve-FullPath $DistDir } else { Join-Path $storageRoot 'picocrypt-ng-build' }
+    if (-not $standalone -and $UpdateSource) { throw '-UpdateSource cannot modify an existing checkout.' }
+    if ((Is-Within $script:cacheRoot $root) -or (Is-Within $outputRoot $root) -or
+        (Is-Within $root $script:cacheRoot) -or (Is-Within $root $outputRoot)) {
+        throw 'Source, toolchain and output directories must be separate, non-nested paths.'
+    }
+    if ((Is-Within $script:cacheRoot $outputRoot) -or (Is-Within $outputRoot $script:cacheRoot)) {
+        throw 'Toolchain and output directories must not overlap.'
+    }
+    foreach ($path in @($root,$script:cacheRoot,$outputRoot)) { Assert-SafeDirectory $path }
+    $mode = if ($standalone) { 'Standalone' } else { 'Existing checkout' }
+    Step 'Picocrypt NG - Build configuration'
+    Write-Host "Source      : $root"
+    Write-Host "Source mode : $mode"
+    Write-Host "Toolchain   : $($script:cacheRoot)"
+    Write-Host "Output      : $outputRoot"
+    Write-Host "Targets     : $Targets (x64)"
+    Write-Host "UPX         : $([bool]$Compress)"
+    Write-Host "Update      : $([bool]$UpdateSource)"
+    Write-Host "Install     : $(-not $NoInstall)"
+    if (-not $AssumeYes) {
+        if ([Console]::IsInputRedirected) { throw 'Confirmation requires a console. Specify -Targets and -AssumeYes.' }
+        do { $answer = Read-Host 'Continue? [Y/N]' } while ($answer -notmatch '^[YN]$')
+        if ($answer -ieq 'N') { $script:wasCancelled = $true; exit 0 }
+    }
+
+    if (-not $script:wasCancelled) {
+        Ensure-Directory $script:cacheRoot
+        Ensure-Directory $outputRoot
+        $cacheLock = [IO.File]::Open((Join-Path $script:cacheRoot '.bootstrapper.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        $lockDir = Join-Path $env:LOCALAPPDATA 'Picocrypt-NG-Build-Bootstrapper\locks'
+        Ensure-Directory $lockDir
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $sourceKey = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.TrimEnd('\').ToUpperInvariant()))).Replace('-','') } finally { $sha.Dispose() }
+        $sourceLock = [IO.File]::Open((Join-Path $lockDir "$sourceKey.lock"),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $consoleEncodingChanged = $true
+        # Do not let user Go settings select another toolchain or workspace.
+        $env:GOTOOLCHAIN = 'local'
+        $env:GOROOT = $null
+        $env:GOENV = 'off'
+        $env:GOWORK = 'off'
+        $env:GOFLAGS = '-mod=readonly'
+        Ensure-Source $root $standalone ([bool]$UpdateSource)
+        Validate-Source $root
+        Step 'Reading upstream requirements'
+        $goVersion = Get-RequiredGoVersion $root
+        $version = [IO.File]::ReadAllText((Join-Path $root 'VERSION')).Trim()
+        if ($version -notmatch '^\d+\.\d+(?:\.\d+)?$') { throw "Unexpected VERSION value: $version" }
+        $requirements = Read-ResourceRequirements $root
+        Write-Host "Source version: $version"
+        Write-Host "Go            : $goVersion"
+        Write-Host "GCC           : $($requirements.GCC)"
+        Write-Host "Binutils      : $($requirements.Binutils)"
+        $go = Ensure-Go $goVersion $script:cacheRoot
+        $needsGUI = $Targets -in @('GUI','Both','All')
+        $needsCLI = $Targets -in @('CLI','Both','All')
+        $needsInstaller = $Targets -ceq 'All'
+        $mingwBin = Ensure-Mingw $script:cacheRoot $requirements.GCC $requirements.Binutils
+        $makensis = ''
+        if ($needsInstaller) { $makensis = Ensure-NSIS $script:cacheRoot $root }
+        $upx = ''
+        if ($Compress) { $upx = Ensure-UPX $script:cacheRoot $root }
+
+        $env:Path = (Get-ParentDirectory $go) + ';' + $mingwBin + ';' + $env:Path
+        $env:GOROOT = Resolve-FullPath (Join-Path (Get-ParentDirectory $go) '..')
+        $env:CC = Join-Path $mingwBin 'gcc.exe'
+        $env:CGO_ENABLED = '1'
+        $env:GOOS = 'windows'
+        $env:GOARCH = 'amd64'
+        $env:GOAMD64 = 'v1'
+        $env:GOTOOLCHAIN = 'local'
+        $env:GOCACHE = Join-Path $script:cacheRoot 'go-cache'
+        $env:GOMODCACHE = Join-Path $script:cacheRoot 'go-mod-cache'
+        Ensure-Directory $env:GOCACHE
+        Ensure-Directory $env:GOMODCACHE
+
+        $timestamp = [DateTime]::Now.ToString('yyyy-MM-dd_HH-mm-ss-fff')
+        $final = Join-Path $outputRoot $timestamp
+        if (Test-Path -LiteralPath $final) { throw "Output already exists: $final" }
+        $stage = Join-Path $outputRoot ('.staging-' + [guid]::NewGuid().ToString('N'))
+        $script:temporaryPaths.Add($stage)
+        [void] (New-Item -ItemType Directory -Path $stage)
+        $modulePath = Join-Path $root 'src\go.mod'
+        $sumPath = Join-Path $root 'src\go.sum'
+        $moduleHash = (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash
+        $sumHash = (Get-FileHash -LiteralPath $sumPath -Algorithm SHA256).Hash
+        Step 'Downloading and verifying Go module dependencies'
+        Invoke-Native $go @('mod','download') (Join-Path $root 'src')
+        Invoke-Native $go @('mod','verify') (Join-Path $root 'src')
+        if ((Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash -cne $moduleHash -or
+            (Get-FileHash -LiteralPath $sumPath -Algorithm SHA256).Hash -cne $sumHash) {
+            throw 'Go module manifests changed during dependency preparation; compilation cancelled.'
+        }
+        if ($needsGUI) { Build-GUI $root $go $mingwBin (Join-Path $stage 'Picocrypt-NG-portable.exe') $version }
+        if ($needsCLI) { Build-CLI $root $go (Join-Path $stage 'Picocrypt-NG-cli.exe') }
+        if ($Compress) {
+            Step 'Compressing executables with verified UPX'
+            if ($needsGUI) { Invoke-Native $upx @('--lzma',(Join-Path $stage 'Picocrypt-NG-portable.exe')) }
+            if ($needsCLI) { Invoke-Native $upx @('--lzma',(Join-Path $stage 'Picocrypt-NG-cli.exe')) }
+        }
+        if ($needsInstaller) { Build-Installer $root $makensis $stage $version }
+        if ((Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash -cne $moduleHash -or
+            (Get-FileHash -LiteralPath $sumPath -Algorithm SHA256).Hash -cne $sumHash) {
+            throw 'Go module manifests changed during the build; distribution not published.'
+        }
+        Publish-Build $root $stage $final $version $go (Join-Path $mingwBin 'gcc.exe') $Targets
+        $script:success = $true
+    }
+} catch {
+    Write-Host "`n[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "At: $($_.InvocationInfo.PositionMessage)" -ForegroundColor DarkGray
+} finally {
+    foreach ($item in $script:temporaryPaths) {
+        if (Test-Path -LiteralPath $item) {
+            try { Remove-Item -LiteralPath $item -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning "Temporary path could not be removed: $item ($($_.Exception.Message))" }
+        }
+    }
+    if ($null -ne $sourceLock) { $sourceLock.Dispose() }
+    if ($null -ne $cacheLock) { $cacheLock.Dispose() }
+    if ($consoleEncodingChanged) { [Console]::OutputEncoding = $script:originalConsoleOutputEncoding }
+    $env:Path = $script:originalPath
+    foreach ($pair in $script:originalEnvironment.GetEnumerator()) {
+        [Environment]::SetEnvironmentVariable($pair.Key, $pair.Value, 'Process')
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $script:originalTls
+    $ProgressPreference = $script:originalProgress
+    if (-not $NoPause -and -not $script:wasCancelled -and -not [Console]::IsInputRedirected) {
+        $null = Read-Host 'Press Enter to exit'
+    }
+}
+if (-not $script:success -and -not $script:wasCancelled) { exit 1 }
+exit 0

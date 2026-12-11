@@ -1,2 +1,235 @@
-# Picocrypt-NG-Build-Bootstrapper
-Picocrypt-NG automated build and distribution packaging script for Windows. 
+# Picocrypt NG Interactive Build Bootstrapper
+
+## Overview
+
+This repository provides `bootstrap_and_build_interactive.ps1`, a standalone, interactive PowerShell script designed to automate the entire [Picocrypt NG](https://github.com/Picocrypt-NG/Picocrypt-NG) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the GUI and CLI applications and generating the corresponding NSIS installer.
+
+You can download and run the script on its own: it automatically clones the official Picocrypt NG `main` branch if no local source checkout is available beside it. Alternatively, place it in an existing Picocrypt NG repository root or specify `-RepoDir` to build that particular checkout.
+
+It complements the official [`build-windows-gui.ps1`](https://github.com/Picocrypt-NG/Picocrypt-NG/blob/main/.github/scripts/build-windows-gui.ps1) script and follows the Windows build and packaging configuration used by the upstream [Windows build action](https://github.com/Picocrypt-NG/Picocrypt-NG/blob/main/.github/actions/build-windows/action.yml).
+
+## Motivation
+
+I wanted to build Picocrypt NG from the latest commits without having to wait for another official release or remember the environment setup and packaging commands every time.
+
+Rather than manually setting up Go, resolving compiler and packaging dependencies and running the individual build commands, I developed this script to automate the entire process and keep previous builds separate from the source checkout.
+
+My goal is a convenient and repeatable build experience: select the desired distribution, let the script handle the necessary setup and compilation, and obtain the resulting executables without manually installing the build tools.
+
+See also my other [Build Bootstrapper projects](https://github.com/ElektroStudios?tab=repositories&q=Bootstrapper) for a similar approach to Windows build automation.
+
+## Screenshots
+
+<p align="center">
+  <img src="./screenshots/01.png" width="48%" alt="01" />
+  <img src="./screenshots/02.png" width="48%" alt="02" />
+</p>
+
+<p align="center">
+  <img src="./screenshots/03.png" width="48%" alt="03" />
+  <img src="./screenshots/04.png" width="48%" alt="04" />
+</p>
+
+## Features
+
+### Automatic source acquisition
+
+- **Standalone mode:** Clones the official `https://github.com/Picocrypt-NG/Picocrypt-NG.git` repository at the `main` branch into a `Picocrypt-NG` subdirectory alongside the script. New clones retain Git history and tags and initialize submodules.
+- **Existing checkout mode:** Builds the source beside the script or the checkout specified with `-RepoDir`, without automatically updating or changing its branch.
+- **Explicit source updates:** Reuses the standalone checkout by default, after checking its repository root, origin and branch. `-UpdateSource` fetches and fast-forwards a clean official clone without resetting, discarding changes or switching branches.
+
+### Interactive build configuration
+
+| Target | Output |
+| --- | --- |
+| GUI | Portable GUI executable. |
+| CLI | Command-line executable. |
+| Both | Portable GUI and CLI executables. |
+| All | Portable GUI, CLI and NSIS installer. |
+
+- Requires explicit target selection; pressing Enter without a choice does not start a build. Select `0` to exit immediately.
+- Displays the configuration and requests Y/N confirmation before provisioning tools or obtaining source code.
+- Supports explicit `-Targets` (also `-Target`), `-AssumeYes` and `-NoPause` for automation.
+- Supports optional UPX compression with `-Compress`; compression is disabled by default.
+
+### Automatic dependency detection and installation
+
+| Dependency | Resolution |
+| --- | --- |
+| Git | Reuses a working installation or installs `Git.Git` using WinGet when standalone source acquisition requires it. |
+| WinGet | Attempts App Installer registration, then the official Microsoft.WinGet.Client recovery mechanism, when Git or NSIS provisioning needs it. |
+| Go | Reads the exact Go version from the upstream Windows build action and checks it against the minimum and any supported toolchain directive in `src/go.mod`. Reuses compatible Windows x64 installations or cached distributions; otherwise downloads the official ZIP and verifies its SHA-256 against the Go release index. |
+| MinGW-w64 / GCC / Binutils | Extracts exact GCC and Binutils requirements from the upstream GUI build script. Checks installed compilers and reusable caches, or discovers matching WinLibs assets through the GitHub Releases API. Filters known Binutils mismatches using release metadata, verifies the published SHA-256 and probes GCC, the Windows x64 target and windres after extraction. |
+| NSIS | Needed only for `All`. Reads the archive URL, version and SHA-256 from the upstream NSIS provisioning script. Reuses an exact-version installation or extracted cache, otherwise uses a verified cached archive if present or attempts the exact WinGet package followed by the checksum-verified portable ZIP. |
+| UPX | Needed only with `-Compress`. Reads the exact version, archive URL and SHA-256 from the upstream Windows build action; reuses a matching tool or downloads the verified ZIP. |
+| Go modules | Uses `go mod download` and `go mod verify` with persistent build and module caches. |
+
+Requirements are derived from the selected checkout, not from hardcoded current release numbers. The `go` directive is a minimum requirement, while the supported literal CI Go pin and the compiler versions checked by upstream are exact versions for this build. Unsupported or ambiguous declarations fail explicitly. WinLibs downloads use stable x64 POSIX/SEH/UCRT ZIP assets and require a published asset digest. Candidate release notes are used to reject known mismatches, never to replace actual executable validation.
+
+New WinLibs toolchains are staged and probed before being moved into the reusable cache. Go, NSIS and UPX cache directories are versioned; WinLibs cache names include the archive identity and a digest prefix. Downloaded archives are also retained for reuse. Incompatible existing caches are not silently overwritten. Git and the optional NSIS WinGet route can install software outside the cache; the other ZIP-based tools are not globally installed.
+
+### Automated compilation and application deployment
+
+- Compiles the upstream `gui_resources.rc` using windres to embed the GUI icons, manifest and version metadata, then builds the GUI using the upstream `migrated_fynedo` build tag and Windows GUI linker flags.
+- Builds the CLI with the upstream `cli` tag and static linker flags. Both targets use the Windows x64 CGO configuration, including GCC.
+- Checks the GUI product name and file version against the upstream `VERSION` file before optional compression. Removes the temporary resource object after compilation; refuses to replace a pre-existing resource object.
+- Optionally compresses the generated GUI and CLI executables with UPX before packaging the installer.
+- Uses the unmodified upstream `dist/windows/installer.nsi` to create the unsigned NSIS installer. Temporarily backs up existing source-tree binaries and restores them after packaging; retains backups if restoration fails.
+- Checks the expected output set, file sizes and executable MZ headers, then records artifact sizes, SHA-256 checksums, toolchain information and source metadata in `build-info.txt`.
+- Publishes a new timestamped output directory only after all selected outputs have passed validation. Previous builds are not overwritten.
+
+### Reliability and minimal side effects
+
+- Prefers compatible installed tools, then reusable extracted caches, before downloading or installing missing tools.
+- Reuses the downloaded tool archives, Go build cache and Go module cache. `go mod download` and `go mod verify` still run; the cache avoids unnecessary downloads and Go can reuse previous compilation work.
+- Uses unique staging directories and exclusive locks per cache and source path to prevent concurrent bootstrapper runs from modifying the same checkout or cache. Source locks are stored under `%LOCALAPPDATA%\Picocrypt-NG-Build-Bootstrapper\locks`.
+- Requires separate, non-nested source, toolchain and output paths; rejects junctions and symbolic links in their directory paths. Cleans its own staging paths without deleting previous distributions.
+- Keeps PATH, selected Go environment variables, TLS settings and temporary UTF-8 console output scoped to the process and restores them on exit. Disables automatic Go toolchain switching and user workspace selection and uses read-only module mode for the build.
+- Checks native process exit codes and verifies that `go.mod` and `go.sum` have not changed before publishing the local distribution. A changed manifest is reported as an error; changes are not automatically reverted.
+- Supports `-NoInstall` to prevent downloading or installing missing build tools, including UPX. Compatible executable tools must already exist, either installed or extracted in the cache. This does not prevent normal Git clone/update operations or Go module network access.
+
+### Optional command-line parameters
+
+| Parameter | Description |
+| --- | --- |
+| `-RepoDir <path>` | Build an existing Picocrypt NG checkout. |
+| `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `picocrypt-ng-build` beside the source. |
+| `-BaseDir <path>` | Reusable toolchain/cache directory. Defaults to `picocrypt-ng-toolchain` beside the source. |
+| `-Targets <name>` | GUI, CLI, Both or All. Omit for interactive selection. `-Target` is an alias. |
+| `-UpdateSource` | Fast-forward the clean official standalone checkout. |
+| `-NoInstall` | Disable downloading or installing missing build tools; not an offline guarantee. |
+| `-Compress` | Compress GUI and/or CLI executables using the upstream-pinned UPX version. |
+| `-AssumeYes` | Skip confirmation; requires explicit `-Targets` or `-Target`. |
+| `-NoPause` | Skip the final pause. |
+
+## Requirements
+
+- 64-bit Windows 10 or Windows 11 on x64, with Windows PowerShell 5.1. The selected upstream Go and toolchain versions must support the host OS.
+- A writable source, toolchain and output location. Short local paths are recommended.
+- Internet access for the initial source checkout, missing tools and uncached Go modules. WinGet provisioning requires a supported Windows installation with functional AppX/MSIX deployment, applicable network access and permissions. Elevation may be necessary for installers.
+- Sufficient free disk space for Go, MinGW-w64, cached archives, modules and build artifacts.
+
+Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a supported environment. No separate installation of PowerShell 7, LLVM, Python or Visual Studio is required by this local build configuration. The bootstrapper compiles the upstream resource files directly rather than running the CI-only GUI wrapper, which also requires LLVM for additional PE resource validation.
+
+## Usage
+
+### Option 1 — Run the standalone script (recommended)
+
+1. Download [`bootstrap_and_build_interactive.ps1`](bootstrap_and_build_interactive.ps1), or download this repository as a ZIP and extract it.
+2. Save it to a writable folder such as `C:\Picocrypt-NG-Build-Bootstrapper`.
+3. Open a 64-bit Windows PowerShell console in that folder and run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\bootstrap_and_build_interactive.ps1"
+```
+
+Select the desired target (option `4` builds all three executables), review the configuration and select Y to proceed. The script will obtain the official source and missing compilation dependencies, then compile and package Picocrypt NG.
+
+The resulting directory structure will be similar to:
+
+```text
+Picocrypt-NG-Build-Bootstrapper/
+├── bootstrap_and_build_interactive.ps1
+├── Picocrypt-NG/
+│   ├── .git/
+│   ├── src/
+│   ├── dist/
+│   └── VERSION
+├── picocrypt-ng-toolchain/
+│   ├── Go-<version>/ (if downloaded)
+│   ├── MinGW-<package>-<digest>/ (if downloaded)
+│   ├── NSIS-<version>/ (if downloaded)
+│   ├── UPX-<version>/ (if downloaded)
+│   ├── downloads/
+│   ├── go-cache/
+│   └── go-mod-cache/
+└── picocrypt-ng-build/
+    └── yyyy-MM-dd_HH-mm-ss-fff/
+        ├── Picocrypt-NG-portable.exe
+        ├── Picocrypt-NG-cli.exe
+        ├── Picocrypt-NG-Setup.exe
+        └── build-info.txt
+```
+
+The example shows the output of the `All` target. Toolchain directories appear only if the corresponding tools are downloaded; UPX is optional.
+
+### Build a newer revision later
+
+By default, the script reuses the existing standalone checkout. To obtain newer official commits, run:
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -UpdateSource
+```
+
+This update is fast-forward-only and requires a clean checkout on the official `main` branch. Divergent history and local changes are not discarded.
+
+### Option 2 — Build an existing Picocrypt NG checkout
+
+Place the script in the root of your existing Picocrypt NG checkout, or specify the source path explicitly from PowerShell:
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -RepoDir 'D:\Projects\Picocrypt-NG'
+```
+
+The existing source is built as-is, without cloning, fetching, pulling or switching branches. The default cache and output directories are siblings of the selected source checkout.
+
+### Unattended build
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -Targets All -AssumeYes -NoPause
+```
+
+### Portable GUI with an existing toolchain
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -Targets GUI -NoInstall
+```
+
+### Both executables without an installer
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -Targets Both
+```
+
+### Build with optional UPX compression
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -Targets All -Compress
+```
+
+### Custom toolchain and output directories
+
+```powershell
+.\bootstrap_and_build_interactive.ps1 -BaseDir 'D:\BuildTools\PicocryptNG' -DistDir 'D:\Builds\PicocryptNG'
+```
+
+### NSIS download troubleshooting
+
+If WinGet cannot provide the required NSIS version, the bootstrapper attempts the upstream portable ZIP using Windows `curl.exe`, with HTTPS redirects and HTTP status, content type and byte-count diagnostics. Non-ZIP responses can trigger another SourceForge endpoint; a valid ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, install the exact upstream NSIS version from the [official NSIS download page](https://nsis.sourceforge.io/Download), or place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
+
+## AI Agent Support
+
+Project-specific instructions are provided in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). The synchronized skills under `.agents/skills/` and `.claude/skills/` document dynamic toolchain resolution, source acquisition, Windows resource compilation, NSIS packaging, integrity and testing requirements. They are for repository maintenance and are not required to run the bootstrapper.
+
+## Testing & Known Limitations
+
+- **Architecture:** Targets x64 only. The separate Windows 7/8 legacy CLI build and other platforms are outside the current scope.
+- **Upstream changes:** Only the supported literal version declarations and current build layout are recognized. Changes to CI syntax, build tags, resources or installer inputs require review. The script does not invoke CI signing, publication or attestation workflows.
+- **Toolchain integrity:** SHA-256 checks compare downloads with published metadata over HTTPS; they do not independently verify publisher signatures. Existing compatible tools and extracted caches are trusted and probed, not fully rehashed on every run. Cached archives with incorrect checksums are not silently replaced.
+- **WinLibs discovery:** Requires the GitHub Releases API and a published SHA-256 asset digest when a compiler needs to be downloaded. More than one candidate may be needed if the release metadata is incomplete or actual compiler probes disagree.
+- **Packaging:** Outputs are locally built and unsigned, not official signed or attested releases. An interrupted or forcibly terminated installer build may leave temporary source artifacts or backups; inspect the retained `.nsis-backup-*` directories before removing them.
+- **Validation:** The script verifies GUI version metadata, selected output files, basic MZ headers and generated checksums. Unlike upstream CI, it does not use LLVM `llvm-readobj` to check every PE resource type or run the upstream Go test suite. These checks do not replace functional testing of encryption/decryption, CLI operation, installer behavior and interoperability.
+- **Network access:** `-NoInstall` is not an offline guarantee. Normal Go module downloads and Git source acquisition may still need the network.
+- **Windows support:** Stripped-down Windows or Windows Server Core installations may not support WinGet or the GUI. A complete Windows build of this revised script has not been independently verified in the editing environment.
+
+Further testing and contributions are welcome.
+
+## Disclaimer
+
+This is an independent community tool created to provide an optional, convenient way to build Picocrypt NG locally. It is not officially affiliated with, endorsed by, or maintained by the Picocrypt NG project. Picocrypt NG and its third-party dependencies remain the property of their respective authors and are subject to their own licenses.
+
+The script is provided as-is. Review it and the source revision before running it, particularly when allowing automatic software installation. Locally built encryption software should be tested before relying on it for important data. Any redistribution of compiled Picocrypt NG binaries must comply with the applicable upstream and third-party license terms.
+
+## License
+
+This repository's bootstrapper is licensed under the **MIT License** (`MIT`). See [LICENSE](LICENSE) for details. This license does not apply to Picocrypt NG or the third-party software downloaded or built by the script.
