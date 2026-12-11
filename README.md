@@ -232,4 +232,5 @@ The script is provided as-is. Review it and the source revision before running i
 
 ## License
 
-This repository's bootstrapper is licensed under the **MIT License** (`MIT`). See [LICENSE](LICENSE) for details. This license does not apply to Picocrypt NG or the third-party software downloaded or built by the script.
+This project is licensed under the **MIT License** (`MIT`). See the [LICENSE](LICENSE) file for details.
+
