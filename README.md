@@ -215,7 +215,18 @@ If WinGet cannot provide the required NSIS version, the bootstrapper attempts th
 
 ## AI Agent Support
 
-Project-specific instructions are provided in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). The synchronized skills under `.agents/skills/` and `.claude/skills/` document dynamic toolchain resolution, source acquisition, Windows resource compilation, NSIS packaging, integrity and testing requirements. They are for repository maintenance and are not required to run the bootstrapper.
+This repository includes project-specific instructions and skills for AI-assisted development, code review, maintenance, documentation and testing.
+
+- [`AGENTS.md`](AGENTS.md): shared engineering instructions and mandatory project skill for Codex and compatible agents.
+- [`CLAUDE.md`](CLAUDE.md): Claude Code entry point for the same shared instructions.
+- [`.agents/skills/picocrypt-ng-build-bootstrapper/`](.agents/skills/picocrypt-ng-build-bootstrapper/): project skill and technical references for Codex and compatible agents.
+- [`.claude/skills/picocrypt-ng-build-bootstrapper/`](.claude/skills/picocrypt-ng-build-bootstrapper/): synchronized equivalent skill for Claude Code.
+
+The guidance covers Windows PowerShell compatibility, source acquisition, dynamic Go SDK and MinGW-w64 toolchain resolution, GCC and Binutils compatibility, locked Go module dependencies, Windows resource compilation, optional UPX compression, NSIS installer packaging, cache and download integrity, build and deployment, regression verification, and release preparation.
+
+Future toolchain design requirements are distinguished from implemented features. Both skill copies must be kept synchronized.
+
+These files are for contributors and AI agents only. They are not required to run the standalone build script and do not introduce additional runtime dependencies.
 
 ## Testing & Known Limitations
 
