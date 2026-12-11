@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="https://github.com/Picocrypt-NG/Picocrypt-NG">
+    <img src="https://raw.githubusercontent.com/Picocrypt-NG/Picocrypt-NG/main/images/logo.png" width="512" alt="Picocrypt NG" />
+  </a>
+</p>
+
 # Picocrypt NG Interactive Build Bootstrapper
 
 ## Overview
