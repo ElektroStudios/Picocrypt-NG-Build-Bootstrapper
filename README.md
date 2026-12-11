@@ -90,7 +90,7 @@ New WinLibs toolchains are staged and probed before being moved into the reusabl
 
 ### Optional command-line parameters
 
-| Parameter | Description |
+| Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
 | --- | --- |
 | `-RepoDir <path>` | Build an existing Picocrypt NG checkout. |
 | `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `picocrypt-ng-build` beside the source. |
