@@ -224,9 +224,9 @@ Project-specific instructions are provided in [AGENTS.md](AGENTS.md) and [CLAUDE
 - **Toolchain integrity:** SHA-256 checks compare downloads with published metadata over HTTPS; they do not independently verify publisher signatures. Existing compatible tools and extracted caches are trusted and probed, not fully rehashed on every run. Cached archives with incorrect checksums are not silently replaced.
 - **WinLibs discovery:** Requires the GitHub Releases API and a published SHA-256 asset digest when a compiler needs to be downloaded. More than one candidate may be needed if the release metadata is incomplete or actual compiler probes disagree.
 - **Packaging:** Outputs are locally built and unsigned, not official signed or attested releases. An interrupted or forcibly terminated installer build may leave temporary source artifacts or backups; inspect the retained `.nsis-backup-*` directories before removing them.
-- **Validation:** The script verifies GUI version metadata, selected output files, basic MZ headers and generated checksums. Unlike upstream CI, it does not use LLVM `llvm-readobj` to check every PE resource type or run the upstream Go test suite. These checks do not replace functional testing of encryption/decryption, CLI operation, installer behavior and interoperability.
+- **Validation:** Tested on Windows x64, covering dependency provisioning, GUI and CLI compilation, and NSIS installer generation. The bootstrapper verifies GUI version metadata, expected output files and basic executable headers (MZ), and records SHA-256 checksums in `build-info.txt`. Unlike upstream CI, the bootstrapper does not use LLVM `llvm-readobj` to check every PE resource type or automatically run the upstream Go test suite.
 - **Network access:** `-NoInstall` is not an offline guarantee. Normal Go module downloads and Git source acquisition may still need the network.
-- **Windows support:** Stripped-down Windows or Windows Server Core installations may not support WinGet or the GUI. A complete Windows build of this revised script has not been independently verified in the editing environment.
+- **Windows support:** Stripped-down Windows or Windows Server Core installations may not support WinGet or the GUI.
 
 Further testing and contributions are welcome.
 
