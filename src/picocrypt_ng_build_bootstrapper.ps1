@@ -71,6 +71,24 @@ $script:success = $false
 $script:wasCancelled = $false
 
 # Read a complete line so users can edit the choice before pressing Enter.
+function Assert-WindowsFilePath([string] $FilePath, [switch] $Directory) {
+    # Count UTF-16 code units before legacy APIs try to normalize the path.
+    $parentLength = [Math]::Max($FilePath.LastIndexOf('/'),$FilePath.LastIndexOf('\'))
+    if ($Directory) { $parentLength = $FilePath.TrimEnd([char[]]'\/').Length }
+    if ($FilePath.Length -ge 260 -or $parentLength -ge 248) {
+        throw "Windows path too long for legacy tools ($($FilePath.Length) characters, directory $parentLength). Use a shorter workspace. Path: $FilePath"
+    }
+}
+
+function New-StagingPath([string] $Parent, [string] $Prefix) {
+    # Keep the entire GUID while reducing its filename representation to 22 characters.
+    $token = [Convert]::ToBase64String([guid]::NewGuid().ToByteArray()).TrimEnd('=').Replace('+','-').Replace('/','_')
+    $candidate = [IO.Path]::Combine($Parent,($Prefix + $token))
+    Assert-WindowsFilePath $candidate -Directory
+    if (Test-Path -LiteralPath $candidate) { throw "Staging path already exists: $candidate" }
+    return $candidate
+}
+
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
     while ($true) {
         $line = Read-Host $Prompt
@@ -426,7 +444,7 @@ function Ensure-Source([string] $Directory, [bool] $Standalone, [bool] $Update) 
         Step 'Cloning official Picocrypt NG sources'
         $parent = Get-ParentDirectory $Directory
         Ensure-Directory $parent
-        $cloneStage = Join-Path $parent ('.picocrypt-ng-clone-' + [guid]::NewGuid().ToString('N'))
+        $cloneStage = New-StagingPath $parent '.picocrypt-ng-clone-'
         $script:temporaryPaths.Add($cloneStage)
         Invoke-Native $git @('clone','--branch',$script:upstreamBranch,'--recurse-submodules','--',$script:sourceURL,$cloneStage)
         Assert-SafeStandalone $git $cloneStage
@@ -471,7 +489,7 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $ExpectedS
 
 # The caller has verified SHA-256 and owns the staging path. Validate every
 # entry before either extractor runs. Keep the input read-locked across retries.
-function Expand-ToolZip([string] $Archive, [string] $Stage) {
+function Expand-ToolZip([string] $Archive, [string] $Stage, [string] $FinalRoot = '') {
     $ProgressPreference = 'Continue'
     $activity = 'Extracting ' + [IO.Path]::GetFileName($Archive)
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -486,6 +504,11 @@ function Expand-ToolZip([string] $Archive, [string] $Stage) {
         $paths = [Collections.Generic.List[string]]::new($total)
         $separator = [IO.Path]::DirectorySeparatorChar
         $prefix = [IO.Path]::GetFullPath($Stage) + $separator
+        $longestPrefix = $prefix
+        if ($FinalRoot) {
+            $published = [IO.Path]::GetFullPath($FinalRoot) + $separator
+            if ($published.Length -gt $prefix.Length) { $longestPrefix = $published }
+        }
         $attributesAvailable = $null -ne $zip.Entries[0].PSObject.Properties['ExternalAttributes']
         Write-Progress -Id 31 -Activity $activity -Status ('Checking {0:N0} entries' -f $total) -PercentComplete 0
         foreach ($entry in $zip.Entries) {
@@ -496,6 +519,10 @@ function Expand-ToolZip([string] $Archive, [string] $Stage) {
                 ($attributesAvailable -and (($entry.ExternalAttributes -band 0x400) -or
                     (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000))) {
                 throw "Unsafe ZIP entry: $name"
+            }
+            # Check the deeper tree before writing anything or trying either extractor.
+            if ($longestPrefix.Length + $name.Length -ge 248) {
+                Assert-WindowsFilePath ($longestPrefix + $name) -Directory:$directory
             }
             $path = [IO.Path]::GetFullPath($prefix + $name.Replace([char]'/',$separator))
             if (-not $path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or
@@ -567,9 +594,9 @@ function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] 
         Require-File (Join-Path $Destination $ProbeRelative)
         return
     }
-    $stage = Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.stage-' + [guid]::NewGuid().ToString('N'))
+    $stage = New-StagingPath ([IO.Path]::GetDirectoryName($Destination)) '.stage-'
     $script:temporaryPaths.Add($stage)
-    Expand-ToolZip $Archive $stage
+    Expand-ToolZip $Archive $stage -FinalRoot $Destination
     Require-File (Join-Path $stage $ProbeRelative)
     [IO.Directory]::Move($stage, $Destination)
 }
@@ -667,7 +694,7 @@ function Test-Mingw([string] $Directory, [string] $GccVersion, [string] $Binutil
             Write-Host "  Rejected: expected Binutils $BinutilsVersion; detected $actualBinutils." -ForegroundColor Yellow
             return $false
         }
-        Write-Host '  Compiler requirements satisfied.' -ForegroundColor Green
+        Write-Host '  Compiler versions match.' -ForegroundColor Green
         return $true
     } catch {
         Write-Host "  Compiler probe failed: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -686,15 +713,53 @@ function Read-ResourceRequirements([string] $Root) {
     return @{ GCC = $gcc[0].Groups[1].Value; Binutils = $binutils[0].Groups[1].Value }
 }
 
-function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $BinutilsVersion) {
+function Test-MingwBuild([string] $Directory, [string] $Go, [string] $SourceDir, [string] $CacheRoot) {
+    # Version checks do not exercise nested CRT / Windows headers or GCC's internal paths.
+    $probe = New-StagingPath $CacheRoot '.cc-'
+    $savedPath = $env:PATH
+    $savedCC = $env:CC
+    [void](New-Item -ItemType Directory -Path $probe -ErrorAction Stop)
+    try {
+        Set-BuildCompiler $Directory (Get-ParentDirectory $Go)
+        $source = Join-Path $probe 'check.c'
+        $object = Join-Path $probe 'check.o'
+        [IO.File]::WriteAllLines($source,[string[]]@(
+            '#include <stdlib.h>', '#include <string.h>', '#include <windows.h>',
+            'int main(void) { return 0; }'
+        ),[Text.Encoding]::ASCII)
+        Write-Host "  Checking Windows headers and runtime/cgo: $Directory"
+        Invoke-Native (Join-Path $Directory 'gcc.exe') @('-c','check.c','-o','check.o') $probe
+        Require-File $object
+        if ((Get-Item -LiteralPath $object).Length -eq 0) { throw 'Empty compiler probe output.' }
+        Invoke-Native $Go @('build','runtime/cgo') $SourceDir
+        Write-Host '  Compiler and CGO checks passed.' -ForegroundColor Green
+        return $true
+    } catch [System.Management.Automation.PipelineStoppedException] { throw }
+      catch [OperationCanceledException] { throw }
+      catch {
+        Write-Warning "Compiler unusable at $Directory. Check the headers and path length. $($_.Exception.Message)"
+        return $false
+    } finally {
+        $env:PATH = $savedPath
+        $env:CC = $savedCC
+        Remove-Item -LiteralPath $probe -Force -Recurse -ErrorAction Stop
+    }
+}
+
+function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $BinutilsVersion, [string] $Go, [string] $SourceDir) {
     $ProgressPreference = 'SilentlyContinue'
     $candidates = @(Get-Command 'gcc.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { Get-ParentDirectory $_.Source })
     $candidates += 'C:\mingw64\bin'
-    $candidates += @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'MinGW-*' | Where-Object { $_.Name -notlike '*.stage-*' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'mingw64\bin' })
+    $candidates += @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'MinGW-*' | Where-Object { $_.Name -notlike '*.stage-*' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object { $_.FullName.Length }, Name | ForEach-Object { Join-Path $_.FullName 'mingw64\bin' })
+    $failedBuild = $false
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
-        if (Test-Mingw $candidate $GccVersion $BinutilsVersion) { return $candidate }
+        if (Test-Mingw $candidate $GccVersion $BinutilsVersion) {
+            if (Test-MingwBuild $candidate $Go $SourceDir $CacheRoot) { return $candidate }
+            $failedBuild = $true
+        }
     }
-    if ($NoInstall) { throw "GCC $GccVersion / Binutils $BinutilsVersion missing (-NoInstall)." }
+    if ($NoInstall) { throw "No usable GCC $GccVersion / Binutils $BinutilsVersion (-NoInstall). Check compiler diagnostics above." }
+    if ($failedBuild) { Write-Host 'Retaining the previous kit. Checking for a verified WinLibs archive to extract under a shorter name.' }
     Step "Resolving WinLibs GCC $GccVersion / Binutils $BinutilsVersion"
     $headers = @{ 'User-Agent' = 'Picocrypt-NG-Build-Bootstrapper'; Accept = 'application/vnd.github+json' }
     $pattern = '^winlibs-x86_64-posix-seh-gcc-' + [regex]::Escape($GccVersion) + '-mingw-w64ucrt-[0-9.]+-r[0-9]+\.zip$'
@@ -714,21 +779,32 @@ function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $Binut
                 $name = [string]$asset.name
                 $url = [string]$asset.browser_download_url
                 if ($url -notmatch '^https://github\.com/brechtsanders/winlibs_mingw/releases/download/') { throw 'Unexpected WinLibs download URL.' }
-                $destination = Join-Path $CacheRoot ('MinGW-' + [IO.Path]::GetFileNameWithoutExtension($name) + '-' + $digest.Substring(0,12))
+                $destination = Join-Path $CacheRoot ('MinGW-' + $digest.Substring(0,16))
                 $cached = Join-Path $destination 'mingw64\bin'
                 if (Test-Path -LiteralPath $destination) {
                     Assert-SafeDirectory $destination
-                    if (Test-Mingw $cached $GccVersion $BinutilsVersion) { return $cached }
+                    # All managed kits, including this directory, were checked above.
+                    if ($failedBuild -and (Test-Mingw $cached $GccVersion $BinutilsVersion)) {
+                        throw "The compact cache failed the build check: $destination. Try a short -BaseDir such as C:\PCTools. No existing files were removed."
+                    }
                     continue
                 }
-                $zip = Join-Path $CacheRoot ("downloads\$digest-$name")
+                $downloads = [IO.Path]::Combine($CacheRoot,'downloads')
+                $legacy = [IO.Path]::Combine($downloads,"$digest-$name")
+                $zip = [IO.Path]::Combine($downloads,"$digest.zip")
+                if ($legacy.Length -lt 260 -and [IO.File]::Exists($legacy)) { $zip = $legacy }
                 Download-Verified $url $zip $digest
+                Write-Host "Using SHA-256 verified WinLibs archive: $zip"
                 Step "Checking WinLibs package $name"
-                $probeStage = Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.stage-' + [guid]::NewGuid().ToString('N'))
+                $probeStage = New-StagingPath ([IO.Path]::GetDirectoryName($Destination)) '.stage-'
                 $script:temporaryPaths.Add($probeStage)
                 Extract-VerifiedZip $zip $probeStage 'mingw64\bin\gcc.exe'
                 if (Test-Mingw (Join-Path $probeStage 'mingw64\bin') $GccVersion $BinutilsVersion) {
                     [IO.Directory]::Move($probeStage, $destination)
+                    if (-not (Test-Mingw $cached $GccVersion $BinutilsVersion) -or
+                        -not (Test-MingwBuild $cached $Go $SourceDir $CacheRoot)) {
+                        throw "WinLibs failed validation at its final path: $destination. Review the compiler errors or retry with -BaseDir C:\PCTools."
+                    }
                     return $cached
                 }
                 Write-Host 'Package does not match both required compiler versions; trying another release.'
@@ -898,7 +974,7 @@ function Build-GUI([string] $Root, [string] $Go, [string] $MingwBin, [string] $O
     Assert-SafeDirectory (Join-Path $Root 'src\cmd\picocrypt')
     $object = Join-Path $Root 'src\cmd\picocrypt\gui_windows_amd64.syso'
     if (Test-Path -LiteralPath $object) { throw "Refusing to replace existing resource object: $object" }
-    $scratch = Join-Path $script:cacheRoot ('.resources-' + [guid]::NewGuid().ToString('N'))
+    $scratch = New-StagingPath $script:cacheRoot '.resources-'
     $script:temporaryPaths.Add($scratch)
     [void] (New-Item -ItemType Directory -Path $scratch)
     $compiled = Join-Path $scratch 'resources.syso'
@@ -932,7 +1008,7 @@ function Build-Installer([string] $Root, [string] $Makensis, [string] $Stage, [s
     )
     $generated = Join-Path $Root 'dist\windows\Picocrypt-NG-Setup.exe'
     $changes = New-Object System.Collections.ArrayList
-    $scratch = Join-Path $script:cacheRoot ('.nsis-backup-' + [guid]::NewGuid().ToString('N'))
+    $scratch = New-StagingPath $script:cacheRoot '.nsis-backup-'
     $script:temporaryPaths.Add($scratch)
     [void] (New-Item -ItemType Directory -Path $scratch)
     try {
@@ -1197,13 +1273,6 @@ try {
         $needsGUI = $Targets -in @('GUI','Both','All')
         $needsCLI = $Targets -in @('CLI','Both','All')
         $needsInstaller = $Targets -eq 'All'
-        $mingwBin = Ensure-Mingw $script:cacheRoot $requirements.GCC $requirements.Binutils
-        $makensis = ''
-        if ($needsInstaller) { $makensis = Ensure-NSIS $script:cacheRoot $root }
-        $upx = ''
-        if ($Compress) { $upx = Ensure-UPX $script:cacheRoot $root }
-
-        Set-BuildCompiler $mingwBin (Get-ParentDirectory $go)
         $env:GOROOT = Resolve-FullPath (Join-Path (Get-ParentDirectory $go) '..')
         $env:CGO_ENABLED = '1'
         $env:GOOS = 'windows'
@@ -1215,12 +1284,19 @@ try {
         Ensure-Directory $env:GOCACHE
         Ensure-Directory $env:GOMODCACHE
 
+        $mingwBin = Ensure-Mingw $script:cacheRoot $requirements.GCC $requirements.Binutils $go (Join-Path $root 'src')
+        $makensis = ''
+        if ($needsInstaller) { $makensis = Ensure-NSIS $script:cacheRoot $root }
+        $upx = ''
+        if ($Compress) { $upx = Ensure-UPX $script:cacheRoot $root }
+
+        Set-BuildCompiler $mingwBin (Get-ParentDirectory $go)
         $timestamp = [DateTime]::Now.ToString('yyyy-MM-dd_HH-mm-ss-fff')
         $final = if ($checkoutOutput) { $outputRoot } else { Join-Path $outputRoot $timestamp }
         if (-not $checkoutOutput -and (Test-Path -LiteralPath $final)) { throw "Output already exists: $final" }
         Assert-SafeDirectory $stageParent
         [void][IO.Directory]::CreateDirectory($stageParent)
-        $stage = Join-Path $stageParent ('.staging-' + [guid]::NewGuid().ToString('N'))
+        $stage = New-StagingPath $stageParent '.staging-'
         [void] (New-Item -ItemType Directory -Path $stage -ErrorAction Stop)
         $script:temporaryPaths.Add($stage)
         $modulePath = Join-Path $root 'src\go.mod'

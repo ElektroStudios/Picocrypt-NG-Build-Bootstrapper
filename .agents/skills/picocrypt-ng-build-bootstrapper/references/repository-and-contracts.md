@@ -26,7 +26,7 @@ Picocrypt-NG-Build-Bootstrapper/
 ├── Picocrypt-NG/
 ├── Picocrypt-NG-toolchain/
 │   ├── Go-<version>/
-│   ├── MinGW-<package>-<digest>/
+│   ├── MinGW-<16 hex digits>/
 │   ├── NSIS-<version>/
 │   ├── UPX-<version>/
 │   ├── downloads/

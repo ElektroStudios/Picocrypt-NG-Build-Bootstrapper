@@ -120,13 +120,19 @@ The script still checks SHA-256 before extraction. SourceForge can return HTML i
 ## Requirements
 
 - 64-bit Windows 10 or Windows 11 on x64, with Windows PowerShell 5.1. The selected upstream Go and toolchain versions must support the host OS.
-- A writable source, toolchain and output location. Short local paths are recommended.
+- A writable source, toolchain and output location. Short local paths are recommended. The resource compiler receives individual GCC options so a directory such as `C:\Nueva carpeta` does not split the compiler command. The script selects the verified MinGW directory first on the process PATH for windres and CGO.
 - Internet access for the initial source checkout, missing tools and uncached Go modules. WinGet provisioning requires a supported Windows installation with functional AppX/MSIX deployment, applicable network access and permissions. Elevation may be necessary for installers.
 - Sufficient free disk space for Go, MinGW-w64, cached archives, modules and build artifacts.
 
 Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a supported environment. No separate installation of PowerShell 7, LLVM, Python or Visual Studio is required by this local build configuration. The bootstrapper compiles the upstream resource files directly rather than running the CI-only GUI wrapper, which also requires LLVM for additional PE resource validation.
 
 ## Usage
+
+### Windows path length
+
+Paths may contain spaces. If compiler or ZIP paths are too long, choose a short `-BaseDir` such as `C:\PCTools`. Existing kits stay in place. Temporary folders use compact identifiers. Checked paths must stay below 260 characters for files and 248 for directories. External tools can create additional files.
+
+Before building the application, the script compiles a C file including the Windows and CRT headers and asks Go to build `runtime/cgo`. These checks run at the final compiler location. Existing compatible kits remain usable. New WinLibs directories use the first 16 digits of the verified SHA-256 digest to shorten GCC paths. If an old kit fails, the resolver checks official release metadata and reuses a matching cached ZIP after verifying its full SHA-256. It leaves the original directory intact. If a compact kit still fails, inspect the compiler messages and try a shorter cache path with `-BaseDir C:\PCTools`.
 
 ### Checkout output and build targets
 
@@ -138,7 +144,7 @@ The `All` target is case-insensitive. Byte counts and release totals follow the 
 
 ### Option 1 — Run the standalone script (recommended)
 
-**Full repository** — Clone or extract this repository to a writable path without spaces, such as `C:\Picocrypt-NG-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
+**Full repository** — Clone or extract this repository to a writable directory, such as `C:\Picocrypt-NG-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\picocrypt_ng_build_bootstrapper.ps1"
@@ -166,7 +172,7 @@ Picocrypt-NG-Build-Bootstrapper/src/
 │   └── VERSION
 ├── Picocrypt-NG-toolchain/
 │   ├── Go-<version>/ (if downloaded)
-│   ├── MinGW-<package>-<digest>/ (if downloaded)
+│   ├── MinGW-<16 hex digits>/ (if downloaded)
 │   ├── NSIS-<version>/ (if downloaded)
 │   ├── UPX-<version>/ (if downloaded)
 │   ├── downloads/

@@ -19,3 +19,7 @@ Compress only selected GUI and CLI with verified matching UPX using the upstream
 ## Artifact validation
 
 Validate exactly the selected output set, required sizes and MZ headers. NSIS uses its own installer stub; do not assume every executable has an x64 PE machine type. Record source version, revision where available, compiler/tool information, target, compression, UTC timestamp, sizes and SHA-256 in `build-info.txt`. Move the private stage to a timestamped directory for external output only. Use Publish-CheckoutFiles for native paths after validation. A generated hash and MZ header check are not signature verification or functional testing. Preserve old distributions and clean only current staging paths.
+
+## Compiler paths containing spaces
+
+Place the verified MinGW bin directory first on the temporary process PATH. Use CC=gcc.exe for CGO and --preprocessor=gcc.exe with separate --preprocessor-arg options for windres. Never embed a quoted path and switches in one native argument. Reject a shadow compiler in dist/windows.

@@ -20,3 +20,9 @@ Separate static review from actual runtime tests. Use PowerShell's AST parser in
 ## Real Windows verification
 
 Use both clean Windows 10 x64 and a normal Windows 11/developer installation if available. Test actual output GUI launch, CLI help and benign disposable-file encryption/decryption round trip, and install/uninstall behavior in a disposable VM. Check compatibility/interoperability with upstream and correct Windows version resources. Do not test with irreplaceable data. Upstream CI runs additional native tests, PE resource validation and signing flows that this script does not reproduce. If no Windows test environment is available, state which static/fixture checks were performed and provide the ZIP without claiming end-to-end validation.
+
+## Compiler paths containing spaces
+
+Run tests/Test-Windres.ps1 offline. On Windows PowerShell 5.1, test All with spaces in the source, compiler and output paths. Validate the real Windows resource version, CLI and NSIS installer and check PATH and CC restoration.
+
+Run tests/Test-Compiler.ps1. Check failures with missing nested headers and failed runtime/cgo, cleanup and restoration, old and compact caches, and verified archive reuse without downloading another ZIP.
