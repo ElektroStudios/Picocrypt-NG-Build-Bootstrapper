@@ -70,19 +70,6 @@ $script:temporaryPaths = New-Object System.Collections.Generic.List[string]
 $script:success = $false
 $script:wasCancelled = $false
 
-function Get-BootstrapperRoot([string] $ScriptDirectory) {
-    # Recognize the repository layout without treating every folder named src as a checkout.
-    $directory = [IO.DirectoryInfo]::new($ScriptDirectory)
-    if ($directory.Name -ieq 'src' -and $directory.Parent) {
-        $parent = $directory.Parent.FullName
-        if ((Test-Path -LiteralPath (Join-Path $parent 'tests') -PathType Container) -and
-            (Test-Path -LiteralPath (Join-Path $parent 'README.md') -PathType Leaf)) {
-            return $parent
-        }
-    }
-    return $directory.FullName
-}
-
 # Read a complete line so users can edit the choice before pressing Enter.
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
     while ($true) {
@@ -877,6 +864,35 @@ function Ensure-UPX([string] $CacheRoot, [string] $Root) {
     return $cached
 }
 
+function Set-BuildCompiler([string] $MingwBin, [string] $GoBin) {
+    # Both windres and CGO parse compiler command lines separately from PowerShell.
+    # A single executable name avoids nested quoting of paths containing spaces.
+    Require-File (Join-Path $MingwBin 'gcc.exe')
+    $separator = [IO.Path]::PathSeparator
+    $env:PATH = $MingwBin + $separator + $GoBin + $separator + $env:PATH
+    $env:CC = 'gcc.exe'
+}
+
+function Invoke-ResourceCompiler([string] $MingwBin, [string] $ResourceDir, [string] $Output) {
+    $windres = Join-Path $MingwBin 'windres.exe'
+    $gcc = Join-Path $MingwBin 'gcc.exe'
+    Require-File $gcc
+    # Windows can search the current directory before PATH.
+    if (Test-Path -LiteralPath (Join-Path $ResourceDir 'gcc.exe')) {
+        throw "Unexpected gcc.exe in the resource directory: $ResourceDir"
+    }
+    $resolved = Get-Command 'gcc.exe' -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    if ($resolved.Source -ine $gcc) { throw "Expected $gcc but resolved $($resolved.Source)" }
+    $options = @(
+        '--input', 'gui_resources.rc', '--output', $Output,
+        '--output-format=coff', '--target=pe-x86-64',
+        '--preprocessor=gcc.exe',
+        '--preprocessor-arg=-E', '--preprocessor-arg=-xc', '--preprocessor-arg=-DRC_INVOKED'
+    )
+    Invoke-Native $windres $options $ResourceDir
+    Require-File $Output
+}
+
 function Build-GUI([string] $Root, [string] $Go, [string] $MingwBin, [string] $Output, [string] $Version) {
     Step 'Compiling Windows GUI resources and application'
     Assert-SafeDirectory (Join-Path $Root 'src\cmd\picocrypt')
@@ -885,11 +901,8 @@ function Build-GUI([string] $Root, [string] $Go, [string] $MingwBin, [string] $O
     $scratch = Join-Path $script:cacheRoot ('.resources-' + [guid]::NewGuid().ToString('N'))
     $script:temporaryPaths.Add($scratch)
     [void] (New-Item -ItemType Directory -Path $scratch)
-    $windres = Join-Path $MingwBin 'windres.exe'
-    $gcc = Join-Path $MingwBin 'gcc.exe'
     $compiled = Join-Path $scratch 'resources.syso'
-    $preprocessor = '"' + $gcc + '" -E -xc -DRC_INVOKED'
-    Invoke-Native $windres @('--input','gui_resources.rc','--output',$compiled,'--output-format=coff','--target=pe-x86-64','--preprocessor',$preprocessor) (Join-Path $Root 'dist\windows')
+    Invoke-ResourceCompiler $MingwBin (Join-Path $Root 'dist\windows') $compiled
     [IO.File]::Move($compiled, $object)
     try {
         Invoke-Native $Go @('build','-v','-tags','migrated_fynedo','-ldflags','-s -w -H=windowsgui -extldflags=-static','-o',$Output,'./cmd/picocrypt') (Join-Path $Root 'src')
@@ -1100,7 +1113,7 @@ try {
         if ($choice -eq '0') { $script:wasCancelled = $true; exit 0 }
         $Targets = @('Exit','GUI','CLI','Both','All')[[int]$choice]
     }
-    $scriptRoot = Get-BootstrapperRoot $PSScriptRoot
+    $scriptRoot = $PSScriptRoot
     $standalone = $false
     if ($RepoDir) {
         $root = Resolve-FullPath $RepoDir
@@ -1190,9 +1203,8 @@ try {
         $upx = ''
         if ($Compress) { $upx = Ensure-UPX $script:cacheRoot $root }
 
-        $env:Path = (Get-ParentDirectory $go) + ';' + $mingwBin + ';' + $env:Path
+        Set-BuildCompiler $mingwBin (Get-ParentDirectory $go)
         $env:GOROOT = Resolve-FullPath (Join-Path (Get-ParentDirectory $go) '..')
-        $env:CC = Join-Path $mingwBin 'gcc.exe'
         $env:CGO_ENABLED = '1'
         $env:GOOS = 'windows'
         $env:GOARCH = 'amd64'

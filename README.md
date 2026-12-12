@@ -150,16 +150,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\picocrypt_ng_buil
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\picocrypt_ng_build_bootstrapper.ps1"
 ```
 
-The examples below use the repository layout. For a separate download, omit `src\` from the script path. In a full clone or ZIP, the script recognizes the root by its README and `tests/` directory. Generated files keep their previous locations outside `src/`. A separate download uses its own folder as the starting point.
+The examples below use the repository layout. For a separate download, omit `src\` from the script path. In standalone mode the script uses its own directory as the base for default paths, regardless of the current working directory. In a full clone or ZIP this is `src/`.
 
 Select the desired target (option `4` builds all three executables), review the configuration and select Y to proceed. The script will obtain the official source and missing compilation dependencies, then compile and package Picocrypt NG.
 
 The resulting directory structure will be similar to:
 
 ```text
-Picocrypt-NG-Build-Bootstrapper/
-├── src/
-│   └── picocrypt_ng_build_bootstrapper.ps1
+Picocrypt-NG-Build-Bootstrapper/src/
+├── picocrypt_ng_build_bootstrapper.ps1
 ├── Picocrypt-NG/
 │   ├── .git/
 │   ├── src/

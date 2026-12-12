@@ -1,3 +1,9 @@
+# Standalone data beside the script in src/
+/src/Picocrypt-NG/
+/src/Picocrypt-NG-build/
+/src/Picocrypt-NG-toolchain/
+/src/.picocrypt-ng-clone-*/
+
 # Local source, generated binaries and reusable toolchain cache.
 /Picocrypt-NG/
 /Picocrypt-NG-build/
