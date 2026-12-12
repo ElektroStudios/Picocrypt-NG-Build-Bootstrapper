@@ -14,14 +14,15 @@
 .DESCRIPTION
     Standalone Windows PowerShell 5.1 bootstrapper. Clones official sources or
     builds an existing checkout, provisions an isolated Go/MinGW toolchain when
-    needed, and publishes validated binaries to a timestamped output folder.
+    needed, and publishes validated binaries to the selected destination.
     Reuses compatible installed tools and cached dependencies before provisioning.
 .PARAMETER RepoDir
     Existing Picocrypt NG checkout. It is not updated or switched.
 .PARAMETER BaseDir
     Toolchain cache directory. Defaults to Picocrypt-NG-toolchain beside the source checkout.
 .PARAMETER DistDir
-    Build output parent. Defaults to Picocrypt-NG-build beside the source checkout.
+    External timestamped output parent. Standalone default: Picocrypt-NG-build.
+    Existing checkout default: src/. The installer goes to dist/windows/.
 .PARAMETER Targets
     GUI, CLI, Both or All (All additionally builds the NSIS installer).
     Omit for interactive selection; -Target is an alias.
@@ -243,7 +244,7 @@ function Invoke-CurlDownload([string]$Curl,[string]$Uri,[string]$Path,[switch]$S
     $arguments = @('--disable','--globoff','--fail','--location','--proto','=https','--proto-redir','=https',
         '--connect-timeout','30','--speed-limit','1','--speed-time','120','--retry','2')
     if ($SourceForge) {
-        $arguments += @('--max-time','300','--user-agent','Mozilla/5.0','--write-out','HTTP %{http_code}; type: %{content_type}; bytes: %{size_download}\n')
+        $arguments += @('--max-time','300','--user-agent','Mozilla/5.0','--write-out','HTTP %{http_code}; type: %{content_type}\n')
     }
     $arguments += @('--output',[IO.Path]::GetFileName($Path),'--url',$Uri)
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -259,6 +260,7 @@ function Invoke-CurlDownload([string]$Curl,[string]$Uri,[string]$Path,[switch]$S
         $started = $true
         while (-not $process.WaitForExit(250)) { }
         if ($process.ExitCode -ne 0) { throw "curl.exe download failed (exit $($process.ExitCode))." }
+        if ($SourceForge) { Write-Host ('Downloaded {0:N0} bytes.' -f (Get-Item -LiteralPath $Path).Length) }
     } finally {
         # Cancel only this operation's own process, never other curl sessions.
         if ($started -and -not $process.HasExited) {
@@ -699,7 +701,7 @@ function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $Binut
     for ($page = 1; ; $page++) {
         $response = Invoke-RestMethod -Uri "https://api.github.com/repos/brechtsanders/winlibs_mingw/releases?per_page=100&page=$page" -Headers $headers -UseBasicParsing -TimeoutSec 120
         $releases = @($response | ForEach-Object { $_ })
-        Write-Host "  Release page ${page}: $($releases.Count) entries"
+        Write-Host "  Release page $($page.ToString('N0')): $($releases.Count.ToString('N0')) entries"
         foreach ($release in $releases) {
             if ($release.draft -or $release.prerelease) { continue }
             # Release notes can reject a known mismatch before a large download.
@@ -931,7 +933,7 @@ function Build-Installer([string] $Root, [string] $Makensis, [string] $Stage, [s
         Invoke-Native $Makensis @('-WX','-V4',"-DVERSION=$Version",$installer) $Root
         Require-File $generated
         $bytes = (Get-Item -LiteralPath $generated).Length
-        if ($bytes -lt 1MB -or $bytes -gt 100MB) { throw "Installer suspicious size: $bytes bytes" }
+        if ($bytes -lt 1MB -or $bytes -gt 100MB) { throw "Installer suspicious size: $($bytes.ToString('N0')) bytes" }
         Copy-Item -LiteralPath $generated -Destination (Join-Path $Stage 'Picocrypt-NG-Setup.exe') -ErrorAction Stop
     } finally {
         $recoveryErrors = New-Object System.Collections.Generic.List[string]
@@ -956,6 +958,53 @@ function Build-Installer([string] $Root, [string] $Makensis, [string] $Stage, [s
             throw "Could not restore pre-existing source artifacts; backups are retained in $scratch. $($recoveryErrors -join '; ')"
         }
     }
+}
+
+function Resolve-BuildOutput([string] $SourceRoot, [string] $Parent, [bool] $Standalone, [string] $Override) {
+    if ($Override) { return [pscustomobject]@{ InCheckout=$false; Path=(Resolve-FullPath $Override) } }
+    if ($Standalone) { return [pscustomobject]@{ InCheckout=$false; Path=(Join-Path $Parent 'Picocrypt-NG-build') } }
+    return [pscustomobject]@{ InCheckout=$true; Path=(Join-Path $SourceRoot 'src') }
+}
+
+# Only move validated, staged artifacts. Never clean the checkout's output
+# directory. Preserve colliding names and roll the batch back on failure.
+function Publish-CheckoutFiles([string] $Stage, [string] $Directory, [string] $InstallerDirectory = '') {
+    $id = '.previous-' + [guid]::NewGuid().ToString('N')
+    $moves = [Collections.Generic.Stack[object]]::new()
+    $backups = @{}
+    try {
+        foreach ($item in @(Get-ChildItem -LiteralPath $Stage -Force)) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link: $($item.FullName)" }
+            $folder = if ($InstallerDirectory -and $item.Name -eq 'Picocrypt-NG-Setup.exe') { $InstallerDirectory } else { $Directory }
+            Assert-SafeDirectory $folder
+            [void][IO.Directory]::CreateDirectory($folder)
+            $dest = Join-Path $folder $item.Name
+            if (Test-Path -LiteralPath $dest) {
+                $prior = Get-Item -LiteralPath $dest -Force
+                if ($prior.PSIsContainer -ne $item.PSIsContainer -or ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Incompatible output path: $dest"
+                }
+                if (-not $backups.ContainsKey($folder)) {
+                    $backups[$folder] = Join-Path $folder $id
+                    New-Item -ItemType Directory -Path $backups[$folder] -ErrorAction Stop | Out-Null
+                }
+                $saved = Join-Path $backups[$folder] $item.Name
+                if ($item.PSIsContainer) { [IO.Directory]::Move($dest,$saved) } else { [IO.File]::Move($dest,$saved) }
+                $moves.Push(@{ From=$saved; To=$dest; Folder=$item.PSIsContainer })
+            }
+            if ($item.PSIsContainer) { [IO.Directory]::Move($item.FullName,$dest) } else { [IO.File]::Move($item.FullName,$dest) }
+            $moves.Push(@{ From=$dest; To=$item.FullName; Folder=$item.PSIsContainer })
+        }
+    } catch {
+        while ($moves.Count) {
+            $move = $moves.Pop()
+            try {
+                if ($move.Folder) { [IO.Directory]::Move($move.From,$move.To) } else { [IO.File]::Move($move.From,$move.To) }
+            } catch { Write-Warning "Could not restore $($move.To) from $($move.From): $($_.Exception.Message)" }
+        }
+        throw
+    }
+    foreach ($backup in $backups.Values) { Write-Host "Previous files: $backup" }
 }
 
 function Publish-Build([string] $Root, [string] $Stage, [string] $Final, [string] $Version, [string] $Go, [string] $Gcc, [string] $Mode) {
@@ -991,13 +1040,18 @@ function Publish-Build([string] $Root, [string] $Stage, [string] $Final, [string
             if ($stream.ReadByte() -ne 0x4D -or $stream.ReadByte() -ne 0x5A) { throw "Invalid executable header: $($artifact.Name)" }
         } finally { $stream.Dispose() }
         $hash = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $metadata += "$($artifact.Name): $($artifact.Length) bytes; SHA256=$hash"
+        $metadata += "$($artifact.Name): $($artifact.Length.ToString('N0')) bytes; SHA256=$hash"
     }
     [IO.File]::WriteAllLines((Join-Path $Stage 'build-info.txt'), [string[]]$metadata, ([System.Text.UTF8Encoding]::new($false)))
-    [IO.Directory]::Move($Stage, $Final)
+    if ($checkoutOutput) {
+        Publish-CheckoutFiles $Stage $Final (Join-Path $Root 'dist\windows')
+    } else { [IO.Directory]::Move($Stage, $Final) }
     Step 'Build completed'
     Write-Host "Output: $Final" -ForegroundColor Green
-    foreach ($artifact in $artifacts) { Write-Host "  $($artifact.Name)" }
+    foreach ($artifact in $artifacts) {
+        $parent = if ($checkoutOutput -and $artifact.Name -eq 'Picocrypt-NG-Setup.exe') { Join-Path $Root 'dist\windows' } else { $Final }
+        Write-Host "  $(Join-Path $parent $artifact.Name)"
+    }
 }
 
 try {
@@ -1032,9 +1086,11 @@ try {
     }
     $storageRoot = if ($standalone) { $scriptRoot } else { Get-ParentDirectory $root }
     $script:cacheRoot = if ($BaseDir) { Resolve-FullPath $BaseDir } else { Join-Path $storageRoot 'Picocrypt-NG-toolchain' }
-    $outputRoot = if ($DistDir) { Resolve-FullPath $DistDir } else { Join-Path $storageRoot 'Picocrypt-NG-build' }
+    $layout = Resolve-BuildOutput $root $storageRoot $standalone $DistDir
+    $checkoutOutput = $layout.InCheckout
+    $outputRoot = $layout.Path
     if (-not $standalone -and $UpdateSource) { throw '-UpdateSource cannot modify an existing checkout.' }
-    if ((Is-Within $script:cacheRoot $root) -or (Is-Within $outputRoot $root) -or
+    if ((Is-Within $script:cacheRoot $root) -or (-not $checkoutOutput -and (Is-Within $outputRoot $root)) -or
         (Is-Within $root $script:cacheRoot) -or (Is-Within $root $outputRoot)) {
         throw 'Source, toolchain and output directories must be separate, non-nested paths.'
     }
@@ -1048,6 +1104,7 @@ try {
     Write-Host "Source mode : $mode"
     Write-Host "Toolchain   : $($script:cacheRoot)"
     Write-Host "Output      : $outputRoot"
+    if ($checkoutOutput -and $Targets -eq 'All') { Write-Host "Installer   : $(Join-Path $root 'dist\windows')" }
     Write-Host "Targets     : $Targets (x64)"
     Write-Host "UPX         : $([bool]$Compress)"
     Write-Host "Update      : $([bool]$UpdateSource)"
@@ -1089,7 +1146,7 @@ try {
         $go = Ensure-Go $goVersion $script:cacheRoot
         $needsGUI = $Targets -in @('GUI','Both','All')
         $needsCLI = $Targets -in @('CLI','Both','All')
-        $needsInstaller = $Targets -ceq 'All'
+        $needsInstaller = $Targets -eq 'All'
         $mingwBin = Ensure-Mingw $script:cacheRoot $requirements.GCC $requirements.Binutils
         $makensis = ''
         if ($needsInstaller) { $makensis = Ensure-NSIS $script:cacheRoot $root }
@@ -1110,8 +1167,8 @@ try {
         Ensure-Directory $env:GOMODCACHE
 
         $timestamp = [DateTime]::Now.ToString('yyyy-MM-dd_HH-mm-ss-fff')
-        $final = Join-Path $outputRoot $timestamp
-        if (Test-Path -LiteralPath $final) { throw "Output already exists: $final" }
+        $final = if ($checkoutOutput) { $outputRoot } else { Join-Path $outputRoot $timestamp }
+        if (-not $checkoutOutput -and (Test-Path -LiteralPath $final)) { throw "Output already exists: $final" }
         $stage = Join-Path $outputRoot ('.staging-' + [guid]::NewGuid().ToString('N'))
         $script:temporaryPaths.Add($stage)
         [void] (New-Item -ItemType Directory -Path $stage)

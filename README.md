@@ -27,13 +27,13 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 ## Screenshots
 
 <p align="center">
-  <img src="./screenshots/01.png" width="48%" alt="01" />
-  <img src="./screenshots/02.png" width="48%" alt="02" />
+  <img src="./images/screenshot_01.png" width="48%" alt="01" />
+  <img src="./images/screenshot_02.png" width="48%" alt="02" />
 </p>
 
 <p align="center">
-  <img src="./screenshots/03.png" width="48%" alt="03" />
-  <img src="./screenshots/04.png" width="48%" alt="04" />
+  <img src="./images/screenshot_03.png" width="48%" alt="03" />
+  <img src="./images/screenshot_04.png" width="48%" alt="04" />
 </p>
 
 ## Features
@@ -83,7 +83,7 @@ New WinLibs toolchains are staged and probed before being moved into the reusabl
 - Optionally compresses the generated GUI and CLI executables with UPX before packaging the installer.
 - Uses the unmodified upstream `dist/windows/installer.nsi` to create the unsigned NSIS installer. Temporarily backs up existing source-tree binaries and restores them after packaging; retains backups if restoration fails.
 - Checks the expected output set, file sizes and executable MZ headers, then records artifact sizes, SHA-256 checksums, toolchain information and source metadata in `build-info.txt`.
-- Publishes a new timestamped output directory only after all selected outputs have passed validation. Previous builds are not overwritten.
+- In standalone mode or with `-DistDir`, publishes a new timestamped output directory only after all selected outputs have passed validation. Previous builds are not overwritten.
 
 ### Download progress
 
@@ -98,7 +98,7 @@ The script still checks SHA-256 before extraction. SourceForge can return HTML i
 - Prefers compatible installed tools, then reusable extracted caches, before downloading or installing missing tools.
 - Reuses the downloaded tool archives, Go build cache and Go module cache. `go mod download` and `go mod verify` still run; the cache avoids unnecessary downloads and Go can reuse previous compilation work.
 - Uses unique staging directories and exclusive locks per cache and source path to prevent concurrent bootstrapper runs from modifying the same checkout or cache. Source locks are stored under `%LOCALAPPDATA%\Picocrypt-NG-Build-Bootstrapper\locks`.
-- Requires separate, non-nested source, toolchain and output paths; rejects junctions and symbolic links in their directory paths. Cleans its own staging paths without deleting previous distributions.
+- Requires a separate toolchain cache and non-nested external output paths. The script rejects junctions and symbolic links in their directory paths. Cleans its own staging paths without deleting previous distributions.
 - Keeps PATH, selected Go environment variables, TLS settings and temporary UTF-8 console output scoped to the process and restores them on exit. Disables automatic Go toolchain switching and user workspace selection and uses read-only module mode for the build.
 - Checks native process exit codes and verifies that `go.mod` and `go.sum` have not changed before publishing the local distribution. A changed manifest is reported as an error; changes are not automatically reverted.
 - Supports `-NoInstall` to prevent downloading or installing missing build tools, including UPX. Compatible executable tools must already exist, either installed or extracted in the cache. This does not prevent normal Git clone/update operations or Go module network access.
@@ -108,7 +108,7 @@ The script still checks SHA-256 before extraction. SourceForge can return HTML i
 | Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
 | --- | --- |
 | `-RepoDir <path>` | Build an existing Picocrypt NG checkout. |
-| `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `Picocrypt-NG-build` beside the source. |
+| `-DistDir <path>` | External timestamped output parent. Standalone default is `Picocrypt-NG-build` beside the source. Existing checkout default is `src/` inside the source. The installer goes to `dist/windows/`. |
 | `-BaseDir <path>` | Reusable toolchain/cache directory. Defaults to `Picocrypt-NG-toolchain` beside the source. |
 | `-Targets <name>` | GUI, CLI, Both or All. Omit for interactive selection. `-Target` is an alias. |
 | `-UpdateSource` | Fast-forward the clean official standalone checkout. |
@@ -127,6 +127,14 @@ The script still checks SHA-256 before extraction. SourceForge can return HTML i
 Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a supported environment. No separate installation of PowerShell 7, LLVM, Python or Visual Studio is required by this local build configuration. The bootstrapper compiles the upstream resource files directly rather than running the CI-only GUI wrapper, which also requires LLVM for additional PE resource validation.
 
 ## Usage
+
+### Checkout output and build targets
+
+Existing checkouts receive selected binaries and `build-info.txt` in `src/`. The `All` target also publishes the NSIS installer in `dist/windows/`.
+
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script backs up conflicting output names under `.previous-<id>` in each destination and attempts to restore them if publication fails. Unrelated files stay in place.
+
+The `All` target is case-insensitive. Byte counts and release totals follow the regional number format.
 
 ### Option 1 — Run the standalone script (recommended)
 
@@ -186,7 +194,7 @@ Place the script in the root of your existing Picocrypt NG checkout, or specify 
 .\picocrypt_ng_build_bootstrapper.ps1 -RepoDir 'D:\Projects\Picocrypt-NG'
 ```
 
-The existing source is built as-is, without cloning, fetching, pulling or switching branches. The default cache and output directories are siblings of the selected source checkout.
+The existing source is built as-is, without cloning, fetching, pulling or switching branches. The default cache remains beside the selected checkout.
 
 ### Unattended build
 
