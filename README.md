@@ -87,6 +87,8 @@ New WinLibs toolchains are staged and probed before being moved into the reusabl
 
 ### Download progress
 
+Verified ZIP files are extracted with .NET. The progress bar counts entries and refreshes at most twice per second, plus completion. If the extractor encounters a recoverable error, the script clears its temporary output and retries once using Windows PowerShell's `Expand-Archive`. The retry displays a status message without per-file updates. Cancellation, rejected archive paths and checksum failures stop extraction.
+
 The script prefers `curl.exe` for Go, WinLibs, UPX and the portable NSIS ZIP. Its progress meter shows transfer speed and, when the total size is known, an estimated time remaining. If curl is unavailable, the script tries foreground BITS and then `Invoke-WebRequest` with its progress display disabled locally. A curl error is reported without restarting the transfer through another tool.
 
 The script still checks SHA-256 before extraction. SourceForge can return HTML instead of a ZIP. The script can try another endpoint in that case, but a ZIP with an incorrect checksum stops the build.

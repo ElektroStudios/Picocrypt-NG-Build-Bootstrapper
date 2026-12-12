@@ -467,16 +467,107 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $ExpectedS
     }
 }
 
+# The caller has verified SHA-256 and owns the staging path. Validate every
+# entry before either extractor runs. Keep the input read-locked across retries.
+function Expand-ToolZip([string] $Archive, [string] $Stage) {
+    $ProgressPreference = 'Continue'
+    $activity = 'Extracting ' + [IO.Path]::GetFileName($Archive)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    $stream = [IO.File]::OpenRead($Archive)
+    $zip = $null
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$true)
+        $total = $zip.Entries.Count
+        if (-not $total) { throw "Empty ZIP: $Archive" }
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $paths = [Collections.Generic.List[string]]::new($total)
+        $separator = [IO.Path]::DirectorySeparatorChar
+        $prefix = [IO.Path]::GetFullPath($Stage) + $separator
+        $attributesAvailable = $null -ne $zip.Entries[0].PSObject.Properties['ExternalAttributes']
+        Write-Progress -Id 31 -Activity $activity -Status ('Checking {0:N0} entries' -f $total) -PercentComplete 0
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            $directory = $name.EndsWith('/')
+            if ($name -match '(^/|//|[\x00-\x1f:<>|?*"]|[ .](/|$)|(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|/|$))' -or
+                -not $name -or ($directory -and $entry.Length) -or
+                ($attributesAvailable -and (($entry.ExternalAttributes -band 0x400) -or
+                    (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000))) {
+                throw "Unsafe ZIP entry: $name"
+            }
+            $path = [IO.Path]::GetFullPath($prefix + $name.Replace([char]'/',$separator))
+            if (-not $path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or
+                -not $seen.Add($path.TrimEnd($separator))) { throw "Unsafe or duplicate ZIP entry: $name" }
+            $paths.Add($path)
+        }
+        New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+        try {
+            Expand-ZipEntries $zip $paths $activity
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -is [OperationCanceledException] -or $cause -is [Management.Automation.PipelineStoppedException] -or
+                $cause -is [IO.InvalidDataException] -or $cause -is [UnauthorizedAccessException] -or
+                $cause -is [Security.SecurityException] -or $cause -is [IO.PathTooLongException] -or
+                ($cause.HResult -band 65535) -in @(39,112)) { throw }
+            Write-Warning ".NET extraction failed: $($cause.Message). Retrying with Expand-Archive."
+            [IO.Directory]::Delete($Stage,$true)
+            New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+            Write-Progress -Id 31 -Activity $activity -Status 'Retrying with Expand-Archive' -PercentComplete -1
+            & {
+                $ProgressPreference = 'SilentlyContinue'
+                Expand-Archive -LiteralPath $Archive -DestinationPath $Stage -ErrorAction Stop
+            }
+            # Older module versions can skip entries. Check the complete retry.
+            for ($i = 0; $i -lt $total; $i++) {
+                $path = $paths[$i]
+                if ($path.EndsWith([string]$separator)) {
+                    [void][IO.Directory]::CreateDirectory($path)
+                } elseif (-not [IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $zip.Entries[$i].Length) {
+                    throw "Incomplete Expand-Archive output: $path"
+                }
+            }
+        }
+        Write-Host ('Extracted {0:N0} entries in {1:N1} s.' -f $total,$clock.Elapsed.TotalSeconds)
+    } finally {
+        if ($null -ne $zip) { $zip.Dispose() }
+        $stream.Dispose()
+        Write-Progress -Id 31 -Activity $activity -Completed
+    }
+}
+
+function Expand-ZipEntries($Zip, $Paths, [string] $Activity) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    $total = $Zip.Entries.Count
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $done = 0
+    foreach ($entry in $Zip.Entries) {
+        $path = $Paths[$done]
+        if ($path.EndsWith([string][IO.Path]::DirectorySeparatorChar)) {
+            [void][IO.Directory]::CreateDirectory($path)
+        } else {
+            $parent = [IO.Path]::GetDirectoryName($path)
+            if ($parents.Add($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$path,$false)
+        }
+        $done++
+        if ($timer.ElapsedMilliseconds -ge 500 -or $done -eq $total) {
+            $percent = [Math]::Floor(100.0 * $done / $total)
+            Write-Progress -Id 31 -Activity $Activity -Status ('{0}% ({1:N0} / {2:N0} entries)' -f $percent,$done,$total) -PercentComplete $percent
+            $timer.Restart()
+        }
+    }
+}
+
 function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $ProbeRelative) {
     Assert-SafeDirectory $Destination
     if (Test-Path -LiteralPath $Destination) {
         Require-File (Join-Path $Destination $ProbeRelative)
         return
     }
-    $stage = $Destination + '.stage-' + [guid]::NewGuid().ToString('N')
+    $stage = Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.stage-' + [guid]::NewGuid().ToString('N'))
     $script:temporaryPaths.Add($stage)
-    [void] (New-Item -ItemType Directory -Path $stage)
-    Expand-Archive -LiteralPath $Archive -DestinationPath $stage -ErrorAction Stop
+    Expand-ToolZip $Archive $stage
     Require-File (Join-Path $stage $ProbeRelative)
     [IO.Directory]::Move($stage, $Destination)
 }
@@ -631,7 +722,7 @@ function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $Binut
                 $zip = Join-Path $CacheRoot ("downloads\$digest-$name")
                 Download-Verified $url $zip $digest
                 Step "Checking WinLibs package $name"
-                $probeStage = $destination + '.stage-' + [guid]::NewGuid().ToString('N')
+                $probeStage = Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.stage-' + [guid]::NewGuid().ToString('N'))
                 $script:temporaryPaths.Add($probeStage)
                 Extract-VerifiedZip $zip $probeStage 'mingw64\bin\gcc.exe'
                 if (Test-Mingw (Join-Path $probeStage 'mingw64\bin') $GccVersion $BinutilsVersion) {

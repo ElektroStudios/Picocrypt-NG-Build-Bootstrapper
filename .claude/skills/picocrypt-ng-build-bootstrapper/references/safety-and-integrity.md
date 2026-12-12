@@ -12,6 +12,10 @@ Use separate, non-nested source/cache/output paths. Reject directory junctions a
 
 Scope and restore PATH, Go-related environment, TLS and output encoding. Use local Go toolchain selection, no user workspace, read-only module mode for builds, and dedicated Go caches. Never alter global Go configuration, disable module checksum verification or request credentials for a local build. Do not invoke release signing, upload or publishing jobs. Do not run newly generated encryption software on irreplaceable data without separate verification. Preserve upstream cryptographic and installer behavior rather than patching application code for build convenience.
 
+## Verified ZIP extraction
+
+Keep `Expand-ToolZip` self-contained. Verify SHA-256 first, validate paths before writing and use a fresh, owned staging directory. Use .NET extraction with local progress enabled even inside a quiet metadata request. Refresh at 500 ms intervals and on completion. Never retry cancellation, unsafe paths or failed integrity checks. For recoverable extraction errors clear only the owned stage, retry once with `Expand-Archive` and check the result. Preserve executable probes before cache reuse. Run `tests/Test-Extraction.ps1` and `tests/Test-Downloads.ps1` offline.
+
 ## Windows download transport
 
 Use `Receive-DownloadFile` for direct HTTPS transfers. Prefer System32 `curl.exe`. Only unelevated processes may search PATH if that copy is missing. Keep `--disable` first, disable globbing, restrict curl redirects to HTTPS and pass the output leaf in its parent working directory. Keep the native meter attached to the console. Limit curl to two transient retries and detect stalls without imposing a short deadline on large files. Report nonzero exit codes without switching transports.
