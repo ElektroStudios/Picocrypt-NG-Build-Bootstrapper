@@ -3,3 +3,5 @@
 /picocrypt-ng-build/
 /picocrypt-ng-toolchain/
 /.picocrypt-ng-clone-*/
+
+release notes.md

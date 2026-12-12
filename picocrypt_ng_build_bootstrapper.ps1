@@ -1,8 +1,8 @@
 ﻿<#PSScriptInfo
-.VERSION 1.0
+.VERSION 1.1
 #>
 
-# Copyright 2026 ElektroStudios contributors.
+# Copyright 2026 ElektroStudios
 
 # SPDX-License-Identifier: MIT
 
@@ -10,7 +10,7 @@
 
 <#
 .SYNOPSIS
-    Acquires dependencies and builds Picocrypt NG for Windows x64.
+    Acquires, builds and packages Picocrypt NG for Windows.
 .DESCRIPTION
     Standalone Windows PowerShell 5.1 bootstrapper. Clones official sources or
     builds an existing checkout, provisions an isolated Go/MinGW toolchain when
@@ -54,7 +54,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:originalPath = $env:Path
 $script:originalTls = [Net.ServicePointManager]::SecurityProtocol
-$script:originalProgress = $ProgressPreference
 $script:originalConsoleOutputEncoding = [Console]::OutputEncoding
 $consoleEncodingChanged = $false
 $PSNativeCommandUseErrorActionPreference = $false
@@ -70,8 +69,26 @@ $script:temporaryPaths = New-Object System.Collections.Generic.List[string]
 $script:success = $false
 $script:wasCancelled = $false
 
+# Read a complete line so users can edit the choice before pressing Enter.
+function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
+    while ($true) {
+        $line = Read-Host $Prompt
+        if ($null -eq $line) { throw 'Input ended before a choice was submitted.' }
+        $choice = $line.Trim()
+        Write-Host ''
+        if ($choice -in $Allowed) {
+            $script:MenuGapWritten = $true
+            return $choice
+        }
+        Write-Host ("Enter one of the following options: {0}." -f ($Allowed -join ', ')) -ForegroundColor Yellow
+    }
+}
+
 function Step([string] $Message) {
-    Write-Host "`n=== $Message ===" -ForegroundColor Cyan
+    # The prompt already printed the separator before the next stage.
+    if (-not (Get-Variable -Name MenuGapWritten -Scope Script -ValueOnly -ErrorAction Ignore)) { Write-Host '' }
+    $script:MenuGapWritten = $false
+    Write-Host "=== $Message ===" -ForegroundColor Cyan
 }
 
 function Require-File([string] $Path) {
@@ -182,7 +199,143 @@ function Find-WorkingWinGet {
     return ''
 }
 
+function Quote-NativeArgument([string]$Value) {
+    # Windows CommandLineToArgvW/CRT-compatible quoting, including trailing backslashes.
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+    $b = [System.Text.StringBuilder]::new()
+    [void]$b.Append('"'); $slashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq '\') { $slashes++; continue }
+        if ($ch -eq '"') { [void]$b.Append(('\' * (2 * $slashes + 1))); [void]$b.Append('"') }
+        else { [void]$b.Append(('\' * $slashes)); [void]$b.Append($ch) }
+        $slashes = 0
+    }
+    [void]$b.Append(('\' * (2 * $slashes))); [void]$b.Append('"'); $b.ToString()
+}
+function Join-NativeArguments([string[]]$Arguments) { (($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' ') }
+function Get-DownloadCurl {
+    # Prefer the Windows-provided executable. Never resolve PowerShell's curl alias.
+    $systemCurl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if ([IO.File]::Exists($systemCurl)) { return $systemCurl }
+    # An elevated bootstrapper must not execute a user-controlled PATH binary.
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $null }
+    } finally { $identity.Dispose() }
+    $command = Get-Command -Name 'curl.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $command) { return $command.Source }
+    return $null
+}
+function New-DownloadStagingPath([string]$FinalPath) {
+    # Keep the digest in the verified cache filename, not in the temporary name.
+    # Windows curl can misreport long output paths as 'bad output glob' (exit 3).
+    if ($FinalPath.Length -ge 260) { throw 'Download cache path is too long for legacy Windows tools. Use a shorter -BaseDir; existing cache files are preserved.' }
+    $directory = [IO.Path]::GetDirectoryName($FinalPath)
+    if ([string]::IsNullOrWhiteSpace($directory)) { throw 'Expected an absolute download cache path.' }
+    $temporary = [IO.Path]::Combine($directory,('download-' + [Guid]::NewGuid().ToString('N') + '.part'))
+    if ($temporary.Length -ge 260) { throw 'Download staging path is too long. Use a shorter -BaseDir.' }
+    if ([IO.File]::Exists($temporary) -or [IO.Directory]::Exists($temporary)) { throw 'Download staging path already exists; preserved.' }
+    $temporary
+}
+function Invoke-CurlDownload([string]$Curl,[string]$Uri,[string]$Path,[switch]$SourceForge) {
+    # Ignore .curlrc. Use the directory and leaf separately to avoid Windows output glob errors.
+    $arguments = @('--disable','--globoff','--fail','--location','--proto','=https','--proto-redir','=https',
+        '--connect-timeout','30','--speed-limit','1','--speed-time','120','--retry','2')
+    if ($SourceForge) {
+        $arguments += @('--max-time','300','--user-agent','Mozilla/5.0','--write-out','HTTP %{http_code}; type: %{content_type}; bytes: %{size_download}\n')
+    }
+    $arguments += @('--output',[IO.Path]::GetFileName($Path),'--url',$Uri)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Curl
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
+    $info.Arguments = Join-NativeArguments $arguments
+    $info.UseShellExecute = $false
+    # Inherit stdout/stderr so the native meter is visible and never enters a PS pipeline.
+    $process = [Diagnostics.Process]::new(); $process.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Unable to start curl.exe.' }
+        $started = $true
+        while (-not $process.WaitForExit(250)) { }
+        if ($process.ExitCode -ne 0) { throw "curl.exe download failed (exit $($process.ExitCode))." }
+    } finally {
+        # Cancel only this operation's own process, never other curl sessions.
+        if ($started -and -not $process.HasExited) {
+            try { $process.Kill(); $process.WaitForExit() } catch { if (-not $process.HasExited) { throw } }
+        }
+        $process.Dispose()
+    }
+}
+function Invoke-BitsDownload([string]$Uri,[string]$Path) {
+    $job = $null
+    try {
+        Import-Module BitsTransfer -ErrorAction Stop
+        $job = Start-BitsTransfer -Source $Uri -Destination $Path -Priority Foreground -Asynchronous -DisplayName ('Bootstrapper-download-'+[Guid]::NewGuid().ToString('N')) -ErrorAction Stop
+        $lastBytes = [uint64]0; $idle = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            try { $state = Get-BitsTransfer -JobId $job.JobId -ErrorAction Stop }
+            catch {
+                if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { throw [OperationCanceledException]::new('BITS job no longer exists.') }
+                throw
+            }
+            if ($null -eq $state) { throw [OperationCanceledException]::new('BITS job no longer exists.') }
+            $job = $state
+            switch ([string]$job.JobState) {
+                'Transferred' { Complete-BitsTransfer -BitsJob $job -ErrorAction Stop | Out-Null; $job = $null; return }
+                'Error' { throw "BITS transfer failed: $($job.ErrorDescription)" }
+                'TransientError' { throw "BITS transient transfer error: $($job.ErrorDescription)" }
+                { $_ -in @('Cancelled','Canceled') } { throw [OperationCanceledException]::new('BITS transfer was cancelled.') }
+                'Suspended' { throw [OperationCanceledException]::new('BITS transfer was suspended.') }
+                'Acknowledged' { throw 'BITS transfer ended unexpectedly.' }
+            }
+            $received = [uint64]$job.BytesTransferred
+            if ($received -ne $lastBytes) { $lastBytes = $received; $idle.Restart() }
+            if ($idle.Elapsed.TotalSeconds -ge 120) { throw 'BITS transfer made no progress for 120 seconds.' }
+            if ($job.BytesTotal -gt 0 -and $job.BytesTotal -ne [uint64]::MaxValue) {
+                Write-Host ('  BITS: {0:N1} / {1:N1} MiB ({2:N1}%)' -f ($received/1MB),($job.BytesTotal/1MB),(100.0*$received/$job.BytesTotal))
+            } else { Write-Host ('  BITS: {0:N1} MiB received' -f ($received/1MB)) }
+            Start-Sleep -Seconds 5
+        } while ($true)
+    } finally {
+        if ($null -ne $job) { Remove-BitsTransfer -BitsJob $job -Confirm:$false -ErrorAction SilentlyContinue }
+    }
+}
+# Public HTTPS files only. The caller owns staging, verification, promotion and cleanup.
+function Receive-DownloadFile([string]$Uri,[string]$Path,[int]$TimeoutSec=900,[switch]$SourceForge) {
+    if (-not [IO.Path]::IsPathRooted($Path) -or $Path.Length -ge 260) { throw 'Use a shorter, absolute download path.' }
+    if (-not ([uri]$Uri).IsAbsoluteUri -or ([uri]$Uri).Scheme -ne 'https') { throw 'Only HTTPS downloads are supported.' }
+    if (Test-Path -LiteralPath $Path) { throw 'Download destination already exists; refusing to overwrite it.' }
+    $curl = Get-DownloadCurl
+    if ($curl) {
+        Write-Host 'Download transport: curl.exe'
+        # A present, compatible curl failing is an actionable error, not a reason to redownload.
+        Invoke-CurlDownload $curl $Uri $Path -SourceForge:$SourceForge
+    } else {
+        $completed = $false
+        if (Get-Command -Name Start-BitsTransfer -ErrorAction SilentlyContinue) {
+            Write-Host 'Download transport: BITS (foreground)'
+            try { Invoke-BitsDownload $Uri $Path; $completed = $true }
+            catch {
+                if ($_.Exception -is [System.Management.Automation.PipelineStoppedException] -or $_.Exception -is [OperationCanceledException]) { throw }
+                Write-Warning "BITS failed: $($_.Exception.Message). Falling back to Invoke-WebRequest."
+                if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+            }
+        }
+        if (-not $completed) {
+            Write-Host 'Download transport: Invoke-WebRequest (console progress disabled)'
+            # Local preference only: avoid the Windows PowerShell 5.1 rendering bottleneck.
+            $ProgressPreference = 'SilentlyContinue'
+            $options = @{}
+            if ($SourceForge) { $options.UserAgent = 'Mozilla/5.0'; $options.MaximumRedirection = 0 }
+            Invoke-WebRequest @options -UseBasicParsing -Uri $Uri -TimeoutSec $TimeoutSec -OutFile $Path -ErrorAction Stop
+        }
+    }
+    if (-not [IO.File]::Exists($Path) -or (Get-Item -LiteralPath $Path -Force).Length -le 0) { throw 'Download did not produce a nonempty file.' }
+}
+
 function Ensure-WinGet {
+    $ProgressPreference = 'SilentlyContinue'
     Refresh-Path
     $exe = Find-WorkingWinGet
     if ($exe) { return $exe }
@@ -301,27 +454,17 @@ function Download-Verified([string] $URL, [string] $Archive, [string] $ExpectedS
         throw "Cached archive hash mismatch; remove manually after inspection: $Archive"
     }
     if ($NoInstall) { throw "Required download missing and -NoInstall specified: $Archive" }
-    $partial = "$Archive.partial-$([guid]::NewGuid().ToString('N'))"
+    $partial = New-DownloadStagingPath $Archive
     $script:temporaryPaths.Add($partial)
-    $failure = $null
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        try {
-            Write-Host "Downloading ($attempt/3): $URL"
-            Invoke-WebRequest -Uri $URL -OutFile $partial -UseBasicParsing -TimeoutSec 900 -ErrorAction Stop | Out-Null
-            $actual = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
-            if ($actual -ine $ExpectedSHA256) {
-                throw "Checksum mismatch for $URL (expected $ExpectedSHA256, actual $actual)"
-            }
-            [IO.File]::Move($partial, $Archive)
-            return
-        } catch {
-            $failure = $_
-            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
-            if ($_.Exception.Message -like 'Checksum mismatch*') { throw }
-            if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
-        }
+    try {
+        Write-Host "Downloading: $URL"
+        Receive-DownloadFile -Uri $URL -Path $partial
+        $actual = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
+        if ($actual -ine $ExpectedSHA256) { throw "Checksum mismatch for $URL (expected $ExpectedSHA256, actual $actual)" }
+        [IO.File]::Move($partial, $Archive)
+    } finally {
+        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
     }
-    throw "Download failed after 3 attempts: $URL. $($failure.Exception.Message)"
 }
 
 function Extract-VerifiedZip([string] $Archive, [string] $Destination, [string] $ProbeRelative) {
@@ -371,6 +514,7 @@ function Find-GoVersion([string] $Version, [string[]] $Candidates) {
 }
 
 function Get-GoArchiveSHA256([string] $Version, [string] $Filename) {
+    $ProgressPreference = 'SilentlyContinue'
     Step 'Reading official Go release checksums'
     $releases = @(Invoke-RestMethod -Uri 'https://go.dev/dl/?mode=json&include=all' -TimeoutSec 120 -UseBasicParsing)
     $matches = @($releases | Where-Object { $_.version -ceq "go$Version" })
@@ -450,6 +594,7 @@ function Read-ResourceRequirements([string] $Root) {
 }
 
 function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $BinutilsVersion) {
+    $ProgressPreference = 'SilentlyContinue'
     $candidates = @(Get-Command 'gcc.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { Get-ParentDirectory $_.Source })
     $candidates += 'C:\mingw64\bin'
     $candidates += @(Get-ChildItem -LiteralPath $CacheRoot -Directory -Filter 'MinGW-*' | Where-Object { $_.Name -notlike '*.stage-*' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'mingw64\bin' })
@@ -561,17 +706,15 @@ function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
     if (Test-Path -LiteralPath $zip -PathType Leaf) {
         Download-Verified $url $zip $digest
     } else {
-        $curl = Find-Exe 'curl.exe'
-        if (-not $curl) { throw 'curl.exe is required for SourceForge downloads. Install NSIS manually or supply the verified ZIP.' }
         Ensure-Directory (Get-ParentDirectory $zip)
-        $partial = "$zip.partial-$([guid]::NewGuid().ToString('N'))"
+        $partial = New-DownloadStagingPath $zip
         $script:temporaryPaths.Add($partial)
         $urls = @($url, ($url + '?download'), ($url -replace '^https://downloads\.sourceforge\.net/', 'https://master.dl.sourceforge.net/'))
         $verified = $false
         foreach ($candidate in $urls) {
             Write-Host "Downloading NSIS: $candidate"
             try {
-                Invoke-Native $curl @('--fail','--location','--silent','--show-error','--retry','2','--connect-timeout','20','--max-time','300','--proto','=https','--proto-redir','=https','--user-agent','Mozilla/5.0','--output',$partial,'--write-out','HTTP %{http_code}; type: %{content_type}; bytes: %{size_download}\n',$candidate)
+                Receive-DownloadFile -Uri $candidate -Path $partial -TimeoutSec 300 -SourceForge
                 $stream = [IO.File]::OpenRead($partial)
                 try {
                     $header = New-Object byte[] 4
@@ -586,6 +729,7 @@ function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
                 $verified = $true
                 break
             } catch {
+                if ($_.Exception -is [OperationCanceledException] -or $_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
                 if ($_.Exception.Message -like 'ZIP checksum mismatch:*') { throw }
                 Write-Warning $_.Exception.Message
                 Write-Host ''
@@ -771,18 +915,17 @@ try {
     }
     if ([Environment]::OSVersion.Version.Build -lt 10240) { throw 'Windows 10 or later is required.' }
     [Net.ServicePointManager]::SecurityProtocol = $script:originalTls -bor [Net.SecurityProtocolType]::Tls12
-    $ProgressPreference = 'SilentlyContinue'
 
     if ($AssumeYes -and -not $PSBoundParameters.ContainsKey('Targets')) { throw '-AssumeYes requires -Targets.' }
     if (-not $PSBoundParameters.ContainsKey('Targets')) {
         if ([Console]::IsInputRedirected) { throw 'Interactive target selection requires a console. Specify -Targets.' }
-        Write-Host "`nSelect build target:" -ForegroundColor Cyan
+        Write-Host "`nSelect build target:`n" -ForegroundColor Cyan
         Write-Host '  [1] Portable GUI'
         Write-Host '  [2] CLI only'
         Write-Host '  [3] Portable GUI + CLI'
         Write-Host '  [4] All (GUI + CLI + NSIS installer)'
-        Write-Host "`n  [0] Exit"
-        do { $choice = Read-Host 'Select an option [0-4]' } while ($choice -notmatch '^[0-4]$')
+        Write-Host "`n  [0] Exit`n"
+        $choice = Read-MenuChoice 'Select an option [0-4]' ([string[]](0..4))
         if ($choice -eq '0') { $script:wasCancelled = $true; exit 0 }
         $Targets = @('Exit','GUI','CLI','Both','All')[[int]$choice]
     }
@@ -820,7 +963,7 @@ try {
     Write-Host "Install     : $(-not $NoInstall)"
     if (-not $AssumeYes) {
         if ([Console]::IsInputRedirected) { throw 'Confirmation requires a console. Specify -Targets and -AssumeYes.' }
-        do { $answer = Read-Host 'Continue? [Y/N]' } while ($answer -notmatch '^[YN]$')
+        $answer = Read-MenuChoice 'Continue? [Y/N]' @('Y','N')
         if ($answer -ieq 'N') { $script:wasCancelled = $true; exit 0 }
     }
 
@@ -925,7 +1068,6 @@ try {
         [Environment]::SetEnvironmentVariable($pair.Key, $pair.Value, 'Process')
     }
     [Net.ServicePointManager]::SecurityProtocol = $script:originalTls
-    $ProgressPreference = $script:originalProgress
     if (-not $NoPause -and -not $script:wasCancelled -and -not [Console]::IsInputRedirected) {
         $null = Read-Host 'Press Enter to exit'
     }

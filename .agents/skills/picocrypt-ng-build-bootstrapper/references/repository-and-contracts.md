@@ -2,7 +2,7 @@
 
 ## Scope
 
-This repository maintains one self-contained `bootstrap_and_build_interactive.ps1`, not Picocrypt NG itself. The official upstream is `https://github.com/Picocrypt-NG/Picocrypt-NG.git`, branch `main`. The local bootstrapper targets x64 Windows 10/11 with Windows PowerShell 5.1. Do not import platform assumptions or requirements from unrelated bootstrappers. The separate legacy Windows CLI, signing/attestation workflows and other platforms are outside scope.
+This repository maintains one self-contained `picocrypt_ng_build_bootstrapper.ps1`, not Picocrypt NG itself. The official upstream is `https://github.com/Picocrypt-NG/Picocrypt-NG.git`, branch `main`. The local bootstrapper targets x64 Windows 10/11 with Windows PowerShell 5.1. Do not import platform assumptions or requirements from unrelated bootstrappers. The separate legacy Windows CLI, signing/attestation workflows and other platforms are outside scope.
 
 ## Target and parameter contracts
 
@@ -22,7 +22,7 @@ Never select a target on Enter, invalid input or omission of a parameter. Prompt
 
 ```text
 Picocrypt-NG-Build-Bootstrapper/
-├── bootstrap_and_build_interactive.ps1
+├── picocrypt_ng_build_bootstrapper.ps1
 ├── Picocrypt-NG/
 ├── picocrypt-ng-toolchain/
 │   ├── Go-<version>/

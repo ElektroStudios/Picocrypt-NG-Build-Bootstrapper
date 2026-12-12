@@ -4,11 +4,11 @@
   </a>
 </p>
 
-# Picocrypt NG Interactive Build Bootstrapper
+# Picocrypt NG Build Bootstrapper
 
 ## Overview
 
-This repository provides `bootstrap_and_build_interactive.ps1`, a standalone, interactive PowerShell script designed to automate the entire [Picocrypt NG](https://github.com/Picocrypt-NG/Picocrypt-NG) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the GUI and CLI applications and generating the corresponding NSIS installer.
+This repository provides `picocrypt_ng_build_bootstrapper.ps1`, a standalone, interactive PowerShell script designed to automate the entire [Picocrypt NG](https://github.com/Picocrypt-NG/Picocrypt-NG) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the GUI and CLI applications and generating the corresponding NSIS installer.
 
 You can download and run the script on its own: it automatically clones the official Picocrypt NG `main` branch if no local source checkout is available beside it. Alternatively, place it in an existing Picocrypt NG repository root or specify `-RepoDir` to build that particular checkout.
 
@@ -46,6 +46,8 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 
 ### Interactive build configuration
 
+Type the option number and press **Enter**. You can edit your choice before submitting it. For confirmation, type **Y** or **N** and press **Enter**. Empty or invalid input repeats the prompt. Enter **0** to exit.
+
 | Target | Output |
 | --- | --- |
 | GUI | Portable GUI executable. |
@@ -53,7 +55,6 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 | Both | Portable GUI and CLI executables. |
 | All | Portable GUI, CLI and NSIS installer. |
 
-- Requires explicit target selection; pressing Enter without a choice does not start a build. Select `0` to exit immediately.
 - Displays the configuration and requests Y/N confirmation before provisioning tools or obtaining source code.
 - Supports explicit `-Targets` (also `-Target`), `-AssumeYes` and `-NoPause` for automation.
 - Supports optional UPX compression with `-Compress`; compression is disabled by default.
@@ -83,6 +84,12 @@ New WinLibs toolchains are staged and probed before being moved into the reusabl
 - Uses the unmodified upstream `dist/windows/installer.nsi` to create the unsigned NSIS installer. Temporarily backs up existing source-tree binaries and restores them after packaging; retains backups if restoration fails.
 - Checks the expected output set, file sizes and executable MZ headers, then records artifact sizes, SHA-256 checksums, toolchain information and source metadata in `build-info.txt`.
 - Publishes a new timestamped output directory only after all selected outputs have passed validation. Previous builds are not overwritten.
+
+### Download progress
+
+The script prefers `curl.exe` for Go, WinLibs, UPX and the portable NSIS ZIP. Its progress meter shows transfer speed and, when the total size is known, an estimated time remaining. If curl is unavailable, the script tries foreground BITS and then `Invoke-WebRequest` with its progress display disabled locally. A curl error is reported without restarting the transfer through another tool.
+
+The script still checks SHA-256 before extraction. SourceForge can return HTML instead of a ZIP. The script can try another endpoint in that case, but a ZIP with an incorrect checksum stops the build.
 
 ### Reliability and minimal side effects
 
@@ -121,12 +128,12 @@ Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a
 
 ### Option 1 — Run the standalone script (recommended)
 
-1. Download [`bootstrap_and_build_interactive.ps1`](bootstrap_and_build_interactive.ps1), or download this repository as a ZIP and extract it.
+1. Download [`picocrypt_ng_build_bootstrapper.ps1`](picocrypt_ng_build_bootstrapper.ps1), or download this repository as a ZIP and extract it.
 2. Save it to a writable folder such as `C:\Picocrypt-NG-Build-Bootstrapper`.
 3. Open a 64-bit Windows PowerShell console in that folder and run:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\bootstrap_and_build_interactive.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\picocrypt_ng_build_bootstrapper.ps1"
 ```
 
 Select the desired target (option `4` builds all three executables), review the configuration and select Y to proceed. The script will obtain the official source and missing compilation dependencies, then compile and package Picocrypt NG.
@@ -135,7 +142,7 @@ The resulting directory structure will be similar to:
 
 ```text
 Picocrypt-NG-Build-Bootstrapper/
-├── bootstrap_and_build_interactive.ps1
+├── picocrypt_ng_build_bootstrapper.ps1
 ├── Picocrypt-NG/
 │   ├── .git/
 │   ├── src/
@@ -164,7 +171,7 @@ The example shows the output of the `All` target. Toolchain directories appear o
 By default, the script reuses the existing standalone checkout. To obtain newer official commits, run:
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -UpdateSource
+.\picocrypt_ng_build_bootstrapper.ps1 -UpdateSource
 ```
 
 This update is fast-forward-only and requires a clean checkout on the official `main` branch. Divergent history and local changes are not discarded.
@@ -174,7 +181,7 @@ This update is fast-forward-only and requires a clean checkout on the official `
 Place the script in the root of your existing Picocrypt NG checkout, or specify the source path explicitly from PowerShell:
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -RepoDir 'D:\Projects\Picocrypt-NG'
+.\picocrypt_ng_build_bootstrapper.ps1 -RepoDir 'D:\Projects\Picocrypt-NG'
 ```
 
 The existing source is built as-is, without cloning, fetching, pulling or switching branches. The default cache and output directories are siblings of the selected source checkout.
@@ -182,36 +189,36 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 ### Unattended build
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Targets All -AssumeYes -NoPause
+.\picocrypt_ng_build_bootstrapper.ps1 -Targets All -AssumeYes -NoPause
 ```
 
 ### Portable GUI with an existing toolchain
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Targets GUI -NoInstall
+.\picocrypt_ng_build_bootstrapper.ps1 -Targets GUI -NoInstall
 ```
 
 ### Both executables without an installer
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Targets Both
+.\picocrypt_ng_build_bootstrapper.ps1 -Targets Both
 ```
 
 ### Build with optional UPX compression
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -Targets All -Compress
+.\picocrypt_ng_build_bootstrapper.ps1 -Targets All -Compress
 ```
 
 ### Custom toolchain and output directories
 
 ```powershell
-.\bootstrap_and_build_interactive.ps1 -BaseDir 'D:\BuildTools\PicocryptNG' -DistDir 'D:\Builds\PicocryptNG'
+.\picocrypt_ng_build_bootstrapper.ps1 -BaseDir 'D:\BuildTools\PicocryptNG' -DistDir 'D:\Builds\PicocryptNG'
 ```
 
 ### NSIS download troubleshooting
 
-If WinGet cannot provide the required NSIS version, the bootstrapper attempts the upstream portable ZIP using Windows `curl.exe`, with HTTPS redirects and HTTP status, content type and byte-count diagnostics. Non-ZIP responses can trigger another SourceForge endpoint; a valid ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, install the exact upstream NSIS version from the [official NSIS download page](https://nsis.sourceforge.io/Download), or place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
+If WinGet cannot provide the required NSIS version, the bootstrapper attempts the upstream portable ZIP using the same download methods. With `curl.exe`, the script reports HTTP status, content type and byte count. The final PowerShell fallback accepts direct SourceForge responses only. Non-ZIP responses can trigger another SourceForge endpoint; a valid ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, install the exact upstream NSIS version from the [official NSIS download page](https://nsis.sourceforge.io/Download), or place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
 
 ## AI Agent Support
 

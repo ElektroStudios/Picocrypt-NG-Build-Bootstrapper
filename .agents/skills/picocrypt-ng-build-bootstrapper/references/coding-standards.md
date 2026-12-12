@@ -6,3 +6,7 @@
 - Preserve the sibling bootstrappers' console convention: `=== Stage ===` with a blank line before it, compact aligned configuration fields, `[1]`...`[4]`, blank line, `[0] Exit`, and `Continue? [Y/N]`. Do not add a default target, an Enter shortcut, option 5 for Exit, or redundant notices about remote releases. Invalid input reprompts; it never begins a build. Keep actual diagnostics, including versions and download failures, readable.
 - Use temporary UTF-8 console output for native logs and restore the original encoding in `finally`. Never permanently change the console or global environment. Preserve `NoPause` and immediate cancellation. Do not use blanket suppression of warnings merely for attractive output.
 - Keep functions focused on acquisition, probing, provisioning, compilation and publication. Use exact version and SHA-256 comparisons, unique matches for supported upstream declarations, explicit validation and fail-closed behavior. Never make a requirement parser silently guess based on unrelated strings in the file. Do not embed the current upstream version numbers into executable defaults or permanent instructions.
+
+## Console input
+
+Read an entire line with `Read-Host`. Wait for Enter before acting on a menu selection or Y/N confirmation. Reject blank input and invalid or multiple choices. Never use a default or act on a single keystroke. Keep 0 as an explicit exit. Print one blank line after each response and avoid a second separator when a stage follows. Test the menu in a terminal, including editing a choice before pressing Enter.

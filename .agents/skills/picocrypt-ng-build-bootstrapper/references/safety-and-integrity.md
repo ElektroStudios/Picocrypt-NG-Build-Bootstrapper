@@ -11,3 +11,13 @@ Use separate, non-nested source/cache/output paths. Reject directory junctions a
 ## Process and confidentiality
 
 Scope and restore PATH, Go-related environment, TLS and output encoding. Use local Go toolchain selection, no user workspace, read-only module mode for builds, and dedicated Go caches. Never alter global Go configuration, disable module checksum verification or request credentials for a local build. Do not invoke release signing, upload or publishing jobs. Do not run newly generated encryption software on irreplaceable data without separate verification. Preserve upstream cryptographic and installer behavior rather than patching application code for build convenience.
+
+## Windows download transport
+
+Use `Receive-DownloadFile` for direct HTTPS transfers. Prefer System32 `curl.exe`. Only unelevated processes may search PATH if that copy is missing. Keep `--disable` first, disable globbing, restrict curl redirects to HTTPS and pass the output leaf in its parent working directory. Keep the native meter attached to the console. Limit curl to two transient retries and detect stalls without imposing a short deadline on large files. Report nonzero exit codes without switching transports.
+
+When curl is unavailable, try foreground BITS for public files. Poll real byte counts, bound inactivity and clean up only the owned job. Propagate cancellation. If BITS is missing or fails, remove any owned partial file before using `Invoke-WebRequest -UseBasicParsing` with local progress suppression. Keep metadata parsing separate. Never change profiles, bypass integrity checks, replace existing caches or intercept package manager downloads.
+
+Run `tests/Test-Downloads.ps1` for offline dispatch and cancellation checks. On Windows PowerShell 5.1, also exercise real curl, BITS and web transfers, a stalled connection, Ctrl+C, corrupt files and cache reuse.
+
+The script still checks SHA-256 before extraction. SourceForge can return HTML instead of a ZIP. The script can try another endpoint in that case, but a ZIP with an incorrect checksum stops the build.
