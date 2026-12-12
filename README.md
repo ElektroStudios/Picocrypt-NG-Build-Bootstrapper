@@ -14,6 +14,16 @@ You can download and run the script on its own: it automatically clones the offi
 
 It complements the official [`build-windows-gui.ps1`](https://github.com/Picocrypt-NG/Picocrypt-NG/blob/main/.github/scripts/build-windows-gui.ps1) script and follows the Windows build and packaging configuration used by the upstream [Windows build action](https://github.com/Picocrypt-NG/Picocrypt-NG/blob/main/.github/actions/build-windows/action.yml).
 
+## Dependency recovery
+
+Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
+
+Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
+
+Only All needs NSIS. If all portable mirrors are unavailable, request the exact upstream version from WinGet and verify the compiler.
+
+When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
+
 ## Motivation
 
 I wanted to build Picocrypt NG from the latest commits without having to wait for another official release or remember the environment setup and packaging commands every time.
@@ -66,7 +76,7 @@ Type the option number and press **Enter**. You can edit your choice before subm
 | Git | Reuses working Git or caches verified [MinGit](https://github.com/git-for-windows/git/releases) in the toolchain directory when required. |
 | Go | Reads the exact Go version from the upstream Windows build action and checks it against the minimum and any supported toolchain directive in `src/go.mod`. Reuses compatible Windows x64 installations or cached distributions; otherwise downloads the official ZIP and verifies its SHA-256 against the Go release index. |
 | MinGW-w64 / GCC / Binutils | Extracts exact GCC and Binutils requirements from the upstream GUI build script. Checks installed compilers and reusable caches, or discovers matching WinLibs assets through the GitHub Releases API. Filters known Binutils mismatches using release metadata, verifies the published SHA-256 and probes GCC, the Windows x64 target and windres after extraction. |
-| NSIS | Needed only for `All`. Reads the archive URL, version and SHA-256 from the upstream NSIS provisioning script. Reuses an exact-version installation or extracted cache, then verifies and extracts the official ZIP locally if needed. The bootstrapper never installs NSIS system-wide. |
+| NSIS | Needed only for `All`. Reads the archive URL, version and SHA-256 from the upstream NSIS provisioning script. Reuses an exact-version installation or extracted cache, then verifies and extracts the official ZIP locally if needed. WinGet can install the exact version if all mirrors are unavailable. |
 | UPX | Needed only with `-Compress`. Reads the exact version, archive URL and SHA-256 from the upstream Windows build action; reuses a matching tool or downloads the verified ZIP. |
 | Go modules | Uses `go mod download` and `go mod verify` with persistent build and module caches. |
 
@@ -129,9 +139,13 @@ Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a
 
 ### Portable dependencies
 
-The first MinGit download uses the latest stable x64 ZIP and its SHA-256 from the official GitHub release. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. The bootstrapper does not require WinGet.
+The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-256 using the official GitHub release or Scoop Main metadata. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. Portable acquisition does not require WinGet.
 
 ### Windows path length
+
+New cache names for WinLibs and MinGit archives use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names.
+
+The compiler and module caches remain under the selected toolchain directory.
 
 Paths may contain spaces. If compiler or ZIP paths are too long, choose a short `-BaseDir` such as `C:\PCTools`. Existing kits stay in place. Temporary folders use compact identifiers. Checked paths must stay below 260 characters for files and 248 for directories. External tools can create additional files.
 

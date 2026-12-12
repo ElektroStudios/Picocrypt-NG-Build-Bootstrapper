@@ -13,9 +13,7 @@ function Assert-Rejected([scriptblock]$Action,[string]$Pattern) {
     try { & $Action } catch { if ($_.Exception.Message -match $Pattern) { return }; throw }
     throw "Expected an error matching $Pattern"
 }
-if ($ast.Extent.Text -match 'NSIS\.NSIS' -or (Get-Command Ensure-NSIS).Definition -match 'WinGet|Start-Process|Invoke-Native') {
-    throw 'NSIS must never trigger system installation'
-}
+if ((Get-Command Ensure-NSIS).Definition -notmatch 'Install-FallbackPackage .*NSIS') { throw 'Missing NSIS fallback' }
 $base = Join-Path ([IO.Path]::GetTempPath()) ('NSIS test ' + [guid]::NewGuid().ToString('N'))
 $script:temporaryPaths = [Collections.Generic.List[string]]::new()
 foreach ($command in @('Invoke-CurlDownload','Receive-DownloadFile')) {

@@ -80,9 +80,18 @@ function Assert-WindowsFilePath([string] $FilePath, [switch] $Directory) {
     }
 }
 
+# The short key names the file only. Callers must verify the complete published digest.
+function Get-CompactCacheFile([string] $Directory, [string] $Digest, [string] $Suffix, [string] $Prefix = '') {
+    if ($Digest -notmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64}|[a-f0-9]{128})$') { throw 'Invalid cache digest.' }
+    $short = [IO.Path]::Combine($Directory,($Prefix + $Digest.Substring(0,16) + $Suffix))
+    $old = [IO.Path]::Combine($Directory,($Prefix + $Digest + $Suffix))
+    if (-not [IO.File]::Exists($short) -and $old.Length -lt 260 -and [IO.File]::Exists($old)) { return $old }
+    return $short
+}
+
 function New-StagingPath([string] $Parent, [string] $Prefix) {
-    # Keep the entire GUID while reducing its filename representation to 22 characters.
-    $token = [Convert]::ToBase64String([guid]::NewGuid().ToByteArray()).TrimEnd('=').Replace('+','-').Replace('/','_')
+    # Keep a short random suffix and reject collisions before creating anything.
+    $token = [guid]::NewGuid().ToString('N').Substring(0,12)
     $candidate = [IO.Path]::Combine($Parent,($Prefix + $token))
     Assert-WindowsFilePath $candidate -Directory
     if (Test-Path -LiteralPath $candidate) { throw "Staging path already exists: $candidate" }
@@ -242,7 +251,7 @@ function New-DownloadStagingPath([string]$FinalPath) {
     if ($FinalPath.Length -ge 260) { throw 'Download cache path is too long for legacy Windows tools. Use a shorter -BaseDir; existing cache files are preserved.' }
     $directory = [IO.Path]::GetDirectoryName($FinalPath)
     if ([string]::IsNullOrWhiteSpace($directory)) { throw 'Expected an absolute download cache path.' }
-    $temporary = [IO.Path]::Combine($directory,('download-' + [Guid]::NewGuid().ToString('N') + '.part'))
+    $temporary = [IO.Path]::Combine($directory,('d-' + [Guid]::NewGuid().ToString('N').Substring(0,12) + '.part'))
     if ($temporary.Length -ge 260) { throw 'Download staging path is too long. Use a shorter -BaseDir.' }
     if ([IO.File]::Exists($temporary) -or [IO.Directory]::Exists($temporary)) { throw 'Download staging path already exists; preserved.' }
     $temporary
@@ -319,9 +328,15 @@ function Receive-DownloadFile([string]$Uri,[string]$Path,[int]$TimeoutSec=900,[s
     $curl = Get-DownloadCurl
     if ($curl) {
         Write-Host 'Download transport: curl.exe'
-        # A present, compatible curl failing is an actionable error, not a reason to redownload.
-        Invoke-CurlDownload $curl $Uri $Path -SourceForge:$SourceForge
-    } else {
+        try { Invoke-CurlDownload $curl $Uri $Path -SourceForge:$SourceForge }
+        catch {
+            if ($_.Exception.Message -notmatch '^curl\.exe download failed \(exit (5|6|7|16|18|22|28|52|55|56|92)\)\.$') { throw }
+            Write-Warning "$($_.Exception.Message) Trying another HTTPS transport."
+            if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+            $curl = $null
+        }
+    }
+    if (-not $curl) {
         $completed = $false
         if (Get-Command -Name Start-BitsTransfer -ErrorAction SilentlyContinue) {
             Write-Host 'Download transport: BITS (foreground)'
@@ -362,6 +377,155 @@ function Test-PortableTool([string] $Exe, [string] $VersionPattern) {
     return ((Capture $Exe @('--version')) -match $VersionPattern)
 }
 
+function Refresh-FallbackPath {
+    $entries = @($env:Path -split ';') + @([Environment]::GetEnvironmentVariable('Path','Machine') -split ';') + @([Environment]::GetEnvironmentVariable('Path','User') -split ';')
+    $env:Path = (($entries | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';')
+}
+
+# A command alias may exist without a working App Installer registration.
+# Probe the actual executable and also check the standard per-user alias path
+# when the current console inherited an old PATH.
+function Find-WorkingWinGet {
+    $candidates = @(Get-Command 'winget.exe' -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+    if ($localAppData) {
+        $aliasPath = Join-Path $localAppData 'Microsoft\WindowsApps\winget.exe'
+        if (Test-Path -LiteralPath $aliasPath -PathType Leaf) { $candidates += $aliasPath }
+    }
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        try { $version = & $candidate --version 2>$null; if ($LASTEXITCODE -ne 0) { continue } } catch { continue }
+        if ($version -match '(?m)^v?\d+\.\d+') { return $candidate }
+    }
+    return $null
+}
+
+# Register an existing/provisioned App Installer without downloading an update.
+# This is a recovery probe, not a mandatory prerequisite: a clean Windows image
+# may have no package to register yet.
+function Register-ExistingAppInstaller {
+    $command = Get-Command 'Add-AppxPackage' -ErrorAction SilentlyContinue
+    if ($null -eq $command -or -not $command.Parameters.ContainsKey('RegisterByFamilyName')) { return }
+    try {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction Stop | Out-Null
+    } catch {
+        Write-Warning "App Installer registration did not succeed: $($_.Exception.Message)"
+    }
+}
+
+function Install-WinGetClient {
+    if ($NoInstall) { throw 'WinGet setup disabled by -NoInstall.' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Environment]::OSVersion.Version.Build -lt 17763) {
+        throw 'WinGet requires Windows 10 version 1809 (build 17763) or a newer supported Windows release.'
+    }
+    Step 'Bootstrapping WinGet using Microsoft.WinGet.Client'
+    try {
+        $module = Get-Module -ListAvailable -Name 'Microsoft.WinGet.Client' | Sort-Object Version -Descending | Select-Object -First 1
+        if ($null -eq $module) {
+            # Older Windows PowerShell installations may lack the NuGet provider.
+            # TLS 1.2 has already been enabled by the main script.
+            $provider = Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' } | Select-Object -First 1
+            if ($null -eq $provider) {
+                Write-Host 'Installing NuGet package provider (current user)...'
+                Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Scope CurrentUser -Force -ErrorAction Stop | Out-Null
+            }
+            $gallery = Get-PSRepository -Name PSGallery -ErrorAction Stop
+            if ($gallery.SourceLocation.TrimEnd('/') -notin @('https://www.powershellgallery.com/api/v2','https://powershellgallery.com/api/v2')) {
+                throw "PSGallery does not point to the official PowerShell Gallery: $($gallery.SourceLocation)"
+            }
+            Write-Host 'Installing Microsoft.WinGet.Client from PSGallery (current user)...'
+            Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false -ErrorAction Stop
+            $module = Get-Module -ListAvailable -Name 'Microsoft.WinGet.Client' | Sort-Object Version -Descending | Select-Object -First 1
+        }
+        if ($null -eq $module) { throw 'Microsoft.WinGet.Client could not be located after installation.' }
+        Import-Module -Name $module.Path -ErrorAction Stop
+        $repair = Get-Command 'Microsoft.WinGet.Client\Repair-WinGetPackageManager' -ErrorAction Stop
+        if (-not $repair.Parameters.ContainsKey('Latest')) { throw 'The installed Microsoft.WinGet.Client module does not support -Latest. Update the module before retrying.' }
+        Write-Host 'Installing or repairing the stable WinGet client for the current user...'
+        # Do not use -Force: it can terminate a running WinGet client.
+        & $repair -Latest -ErrorAction Stop | Out-Host
+    } catch {
+        throw "WinGet bootstrap failed: $($_.Exception.Message). AppX deployment, PowerShell Gallery and GitHub release downloads must be available. See https://learn.microsoft.com/windows/package-manager/winget/ for supported setup methods."
+    }
+}
+
+function Ensure-WinGet {
+    $ProgressPreference = 'SilentlyContinue'
+    Refresh-FallbackPath
+    $winget = Find-WorkingWinGet
+    if ($winget) { return $winget }
+    if ($NoInstall) { throw 'WinGet is unavailable; installation disabled by -NoInstall.' }
+
+    Step 'Checking App Installer registration'
+    Register-ExistingAppInstaller
+    Refresh-FallbackPath
+    $winget = Find-WorkingWinGet
+    if ($winget) { return $winget }
+
+    Install-WinGetClient
+
+    Refresh-FallbackPath
+    $winget = Find-WorkingWinGet
+    if (-not $winget) {
+        Register-ExistingAppInstaller
+        Refresh-FallbackPath
+        $winget = Find-WorkingWinGet
+    }
+    if (-not $winget) {
+        throw 'WinGet bootstrap completed but winget.exe is still unavailable or cannot run. Check the App Installer execution alias, AppX deployment logs and applicable Windows policies, then rerun the script.'
+    }
+    Write-Host "WinGet available: $winget" -ForegroundColor Green
+    return $winget
+}
+
+function Install-FallbackPackage([string] $Id, [string] $Version = '') {
+    if ($NoInstall) { throw "Missing prerequisite: $Id. Installation disabled by -NoInstall." }
+    $winget = Ensure-WinGet
+    Step "Installing $Id"
+    $arguments = @('install','--id',$Id,'--exact','--source','winget','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements')
+    if ($Id -ne 'NSIS.NSIS') { $arguments += @('--architecture','x64') }
+    if ($Version) { $arguments += @('--version',$Version) }
+    # Never force an upgrade or downgrade of a developer's existing tools.
+    $arguments += '--no-upgrade'
+    # PACKAGE_ALREADY_INSTALLED is acceptable only if the subsequent tool check succeeds.
+    # WinGet emits UTF-8 and redraws its progress in the native console.
+    # Do not route its stdout through the PowerShell object pipeline.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        Write-Host "> $winget $($arguments -join ' ')" -ForegroundColor DarkGray
+        # The arguments above are whitespace-free switches, package IDs and versions.
+        $process = Start-Process -FilePath $winget -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+        $code = $process.ExitCode
+        if (@(0,-1978335135) -notcontains $code) {
+            throw "$winget failed with exit code $code (0x$('{0:X8}' -f $code))."
+        }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
+    Refresh-FallbackPath
+}
+
+function Test-ToolUnavailable([Exception] $Failure) {
+    # Only availability failures may switch providers or start an installer.
+    while ($null -ne $Failure) {
+        if ($Failure -is [OperationCanceledException] -or $Failure -is [System.Management.Automation.PipelineStoppedException]) { return $false }
+        if ($Failure -is [Net.WebException]) {
+            return ($Failure.Status.ToString() -in @('NameResolutionFailure','ProxyNameResolutionFailure','ConnectFailure','ConnectionClosed','ProtocolError','Timeout','ReceiveFailure','SendFailure','KeepAliveFailure'))
+        }
+        if ($Failure -is [TimeoutException] -or $Failure -is [Net.Sockets.SocketException] -or
+            $Failure.GetType().Name -eq 'HttpResponseException' -or $Failure.Data['MissingReleaseAsset']) { return $true }
+        $Failure = $Failure.InnerException
+    }
+    return $false
+}
+
+function Stop-MissingAsset([string] $Name) {
+    $failure = [InvalidOperationException]::new("No compatible portable release for $Name.")
+    $failure.Data['MissingReleaseAsset'] = $true
+    throw $failure
+}
+
 function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
                           [string] $AssetPattern, [string] $RelativeExe, [string] $VersionPattern) {
     $destination = Join-Path $Root $Name
@@ -374,8 +538,19 @@ function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
     if ($NoInstall) { throw "$Name unavailable (-NoInstall)." }
     Step "Resolving portable $Name for Windows x64"
     $ProgressPreference = 'SilentlyContinue'
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Windows-Build-Bootstrapper' }
+    try { $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Windows-Build-Bootstrapper' } }
+    catch {
+        if ($Name -ne 'MinGit' -or -not (Test-ToolUnavailable $_.Exception)) { throw }
+        Write-Warning 'GitHub release API unavailable. Checking MinGit metadata from Scoop Main.'
+        $manifest = Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/mingit.json' -UseBasicParsing -TimeoutSec 60
+        $entry = $manifest.architecture.'64bit'
+        if ($entry.url -cnotmatch '^https://github\.com/git-for-windows/git/releases/download/(v[0-9.]+windows\.[0-9]+)/(MinGit-[0-9.]+-64-bit\.zip)$') { throw 'Unexpected MinGit manifest URL.' }
+        $release = [pscustomobject]@{tag_name=$Matches[1];draft=$false;prerelease=$false;assets=@(
+            [pscustomobject]@{name=$Matches[2];browser_download_url=$entry.url;digest="sha256:$($entry.hash)"}
+        )}
+    }
     $assets = @($release.assets | Where-Object { $_.name -cmatch $AssetPattern })
+    if (-not $release.draft -and -not $release.prerelease -and $assets.Count -eq 0) { Stop-MissingAsset $Name }
     if ($release.draft -or $release.prerelease -or $assets.Count -ne 1) { throw "Expected one stable $Name x64 ZIP." }
     $asset = $assets[0]
     $tag = $release.tag_name
@@ -387,7 +562,7 @@ function Get-PortableTool([string] $Root, [string] $Name, [string] $Repository,
     $hash = $Matches[1]
     $downloads = Join-Path $Root 'downloads'
     Assert-PortableDirectory $downloads
-    $archive = Join-Path $downloads "$Name-$hash.zip"
+    $archive = Get-CompactCacheFile $downloads $hash '.zip' "$Name-"
     Assert-WindowsFilePath $archive
     [void][IO.Directory]::CreateDirectory($downloads)
     if (-not (Test-Path -LiteralPath $archive)) {
@@ -433,7 +608,14 @@ function Find-Git {
 function Ensure-Git([string] $Root) {
     $exe = Find-Git
     if (-not $exe) {
-        $exe = Get-PortableTool $Root 'MinGit' 'git-for-windows/git' '^MinGit-[0-9]+(?:\.[0-9]+)+-64-bit\.zip$' 'cmd/git.exe' '^git version \d+\.'
+        try { $exe = Get-PortableTool $Root 'MinGit' 'git-for-windows/git' '^MinGit-[0-9]+(?:\.[0-9]+)+-64-bit\.zip$' 'cmd/git.exe' '^git version \d+\.' }
+        catch {
+            if ($NoInstall -or -not (Test-ToolUnavailable $_.Exception)) { throw }
+            Write-Warning $_.Exception.Message
+            Install-FallbackPackage 'Git.Git'
+            $exe = Find-Git
+            if (-not $exe) { throw 'Git unavailable after WinGet installation.' }
+        }
     }
     # Expose Git to subprocesses only. The outer finally restores PATH.
     $env:Path = [IO.Path]::GetDirectoryName($exe) + [IO.Path]::PathSeparator + $env:Path
@@ -811,7 +993,7 @@ function Ensure-Mingw([string] $CacheRoot, [string] $GccVersion, [string] $Binut
                 }
                 $downloads = [IO.Path]::Combine($CacheRoot,'downloads')
                 $legacy = [IO.Path]::Combine($downloads,"$digest-$name")
-                $zip = [IO.Path]::Combine($downloads,"$digest.zip")
+                $zip = Get-CompactCacheFile $downloads $digest '.zip'
                 if ($legacy.Length -lt 260 -and [IO.File]::Exists($legacy)) { $zip = $legacy }
                 Download-Verified $url $zip $digest
                 Write-Host "Using SHA-256 verified WinLibs archive: $zip"
@@ -917,7 +1099,7 @@ function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
                 break
             } catch {
                 if ($_.Exception -is [OperationCanceledException] -or $_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
-                if ($_.Exception.Message -like 'ZIP checksum mismatch:*') { throw }
+                if (-not (Test-ToolUnavailable $_.Exception) -and $_.Exception.Message -notmatch '^(HTTP [45]\d\d|Response is not a ZIP archive)') { throw }
                 Write-Warning $_.Exception.Message
                 Write-Host ''
             } finally {
@@ -925,7 +1107,11 @@ function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
             }
         }
         if (-not $verified) {
-            throw "NSIS download failed. Save the official ZIP to $zip (required SHA-256: $digest), then rerun."
+            if ($NoInstall) { throw 'NSIS unavailable (-NoInstall).' }
+            Install-FallbackPackage 'NSIS.NSIS' $version
+            $exe = Find-NSIS $cached $pattern
+            if (-not $exe) { throw "NSIS $version unavailable after WinGet installation." }
+            return $exe
         }
     }
     Step "Extracting portable NSIS $version"
@@ -1252,8 +1438,9 @@ try {
     Write-Host "Targets     : $Targets (x64)"
     Write-Host "UPX         : $([bool]$Compress)"
     Write-Host "Update      : $([bool]$UpdateSource)"
-    if ($Targets -eq 'All') { Write-Host 'NSIS        : Reuse existing compiler or verified portable ZIP (no installation)' }
+    if ($Targets -eq 'All') { Write-Host 'NSIS        : Reuse existing compiler or verified portable ZIP first' }
     Write-Host "Install     : $(-not $NoInstall)"
+    if (-not $NoInstall) { Write-Host 'Fallback    : Install missing tools via WinGet if portable sources are unavailable (includes WinGet setup if needed).' }
     if (-not $AssumeYes) {
         if ([Console]::IsInputRedirected) { throw 'Confirmation requires a console. Specify -Targets and -AssumeYes.' }
         $answer = Read-MenuChoice 'Continue? [Y/N]' @('Y','N')

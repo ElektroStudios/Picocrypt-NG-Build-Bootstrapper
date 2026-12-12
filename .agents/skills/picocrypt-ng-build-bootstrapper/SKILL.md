@@ -29,3 +29,15 @@ Use this skill for every repository task. Read all mandatory references in full 
 4. Review the build pipeline as a whole: Go environment, CGO, resource compilation, GUI and CLI flags, compression, NSIS inputs, restoration and output validation. Never weaken a failed integrity or compatibility check to make a build appear successful.
 5. Test relevant success and failure cases, including real Windows builds when available. Clearly distinguish static checks, mocked tests, successful Windows builds and functional application/installer testing.
 6. Update README and both skill copies where necessary. Deliver changed/new files as a ZIP; do not modify Git history or remote state on the maintainer's behalf.
+
+## Dependency recovery
+
+Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
+
+Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
+
+Only All needs NSIS. If all portable mirrors are unavailable, request the exact upstream version from WinGet and verify the compiler.
+
+When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
+
+Run `tests/Test-Fallbacks.ps1` offline and test setup on a disposable Windows VM.

@@ -15,10 +15,14 @@ The original prototype was reported working in a Windows VM by the maintainer. D
 
 ## Windows path regression checks
 
-Use the full SHA-256 as the filename for new WinLibs ZIPs. Reuse accessible legacy archives after verification. Check SDK entries before extraction and shorten temporary compiler and packaging paths. Paths may contain spaces. If compiler or ZIP paths are too long, choose a short `-BaseDir` such as `C:\PCTools`. Existing kits stay in place. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and preserve the complete random GUID in its compact representation.
+Use a digest prefix for WinLibs ZIP names and validate the full SHA-256. Reuse accessible legacy archives after verification. Check SDK entries before extraction and shorten temporary compiler and packaging paths. Paths may contain spaces. If compiler or ZIP paths are too long, choose a short `-BaseDir` such as `C:\PCTools`. Existing kits stay in place. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and use a 12-digit random hexadecimal suffix with collision checks.
 
 Run `tests/Test-Extraction.ps1` and reject excessive paths before writing any entry. Never retry a path violation with `Expand-Archive`.
 
 ## SourceForge HTTP 403
 
 The generic Mozilla/5.0 user agent produced HTTP 403 for the NSIS ZIP. Keep the project identifier for curl and Invoke-WebRequest. Preserve the upstream version and URL encoding across mirror attempts. Run `tests/Test-NSIS.ps1` to check partial file cleanup, HTTP and HTML recovery, cache reuse and immediate rejection of an incorrect ZIP digest.
+
+## Compact paths and cache reuse
+
+New cache names for WinLibs and MinGit archives use 16 hexadecimal digits of the digest. The bootstrapper checks the full digest and can reuse existing files with longer names. Run `tests/Test-Layout.ps1` for legacy cache reuse and path limits. The compiler and module caches remain under the selected toolchain directory.

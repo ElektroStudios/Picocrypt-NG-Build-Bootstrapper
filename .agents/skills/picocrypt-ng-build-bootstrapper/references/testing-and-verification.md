@@ -12,7 +12,7 @@ Separate static review from actual runtime tests. Use PowerShell's AST parser in
 | Requirement parser | Current upstream files; synthetic changed pins; minimum vs exact Go; unsupported directives; missing/duplicate/conflicting declarations; CRLF and LF |
 | Tool discovery | Compatible installed and extracted cache; multiple PATH entries; wrong arch/version; missing tool with NoInstall; cached ZIP with wrong SHA-256; actual version mismatch |
 | WinLibs | Pagination; known Binutils mismatch skipped before download; missing/ambiguous notes still probed; malformed/missing digest; wrong target; GNU/WinLibs banner; staged validation before cache move |
-| NSIS | Existing compatible NSIS; no WinGet or system installation; cached ZIP; SourceForge HTTP/non-ZIP fallback; checksum mismatch fatal; invalid existing cache; NoInstall |
+| NSIS | Existing compatible NSIS; WinGet only after mirror exhaustion; cached ZIP; SourceForge HTTP/non-ZIP fallback; checksum mismatch fatal; invalid existing cache; NoInstall |
 | UPX | Absent by default; installed/cache reuse; exact version/digest; NoInstall with missing UPX; failed compression |
 | Build | All four modes; GUI metadata/resources; CLI without GUI object; module reuse; changed module files; build failures; expected outputs and headers |
 | Isolation | Concurrent runs with same cache or same source; environment/code page restored; prior distributions untouched; pre-existing NSIS binaries restored on success/failure; recovery backup retained on failed restore |
