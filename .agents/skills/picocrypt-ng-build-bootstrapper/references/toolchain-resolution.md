@@ -18,7 +18,7 @@ Do not hardcode the current numeric pins. Require unique supported declarations.
 
 1. Prefer working installed tools on PATH and supported conventional locations. Probe actual executable output; do not trust directory names, registry values or package manager success alone. Search all matching PATH entries where supported.
 2. Reuse compatible extracted caches without redownloading. Cache names are derived from tool identity/version (and WinLibs archive identity/digest), never today's version numbers. Keep existing directory naming compatible where possible so users do not have to download working tools again.
-3. Only when installation is permitted, reuse verified downloaded archives or retrieve missing tools. Respect `-NoInstall` in every route including WinGet recovery, Git, Go, MinGW, NSIS and UPX. Current `-NoInstall` requires extracted tools, not just cached archives. `go mod download`/Git operations are not covered by this restriction.
+3. Only when installation is permitted, reuse verified downloaded archives or retrieve missing tools. Respect `-NoInstall` in every route including Git, Go, MinGW, NSIS and UPX. Current `-NoInstall` requires extracted tools, not just cached archives. `go mod download`/Git operations are not covered by this restriction.
 
 ## Go
 
@@ -36,6 +36,10 @@ NSIS is needed only for `All`. Prefer a matching installed `makensis.exe` (PATH,
 
 UPX is opt-in via `-Compress`. Never introduce it as a mandatory dependency. Extract its exact version and SHA-256 from the current upstream Windows action. Prefer installed or extracted matching versions; verify the upstream x64 archive otherwise. Respect `-NoInstall` before downloading or extracting new tools. Do not apply compression to unselected outputs or the installer itself. Do not confuse optional local compression with reproducing official signed release bytes.
 
-## WinGet and future changes
+## Portable tools and future changes
 
-Reserve WinGet for missing Git (Git.Git). Never install NSIS through a package manager or setup executable. Preserve WinGet/App Installer registration and the official Microsoft.WinGet.Client module recovery route; validate the Gallery URL and native exit codes. Do not silently repair unrelated packages. Future tool downloads must have trustworthy published hashes (GitHub asset digest where applicable), validated real versions and dynamically derived cache identities. Do not import Qt, aqtinstall, npm, Visual Studio, WiX, LLVM or other sibling-project dependencies as mandatory tools without upstream evidence. LLVM is currently used only by upstream CI for additional resource validation, not by this local script.
+Use portable MinGit when needed. Never install NSIS through a package manager or setup executable. Future tool downloads must have trustworthy published hashes (GitHub asset digest where applicable), validated real versions and dynamically derived cache identities. Do not import Qt, aqtinstall, npm, Visual Studio, WiX, LLVM or other sibling-project dependencies as mandatory tools without upstream evidence. LLVM is currently used only by upstream CI for additional resource validation, not by this local script.
+
+## Portable dependency regression checks
+
+Reuse an existing Git executable or a validated MinGit cache. Download the official Git for Windows x64 MinGit ZIP only when needed. Require the GitHub release SHA-256 before extraction and restore the process PATH on exit. Keep NSIS portable and remove the remaining WinGet bootstrap code. Run `tests/Test-PortableGit.ps1` offline.

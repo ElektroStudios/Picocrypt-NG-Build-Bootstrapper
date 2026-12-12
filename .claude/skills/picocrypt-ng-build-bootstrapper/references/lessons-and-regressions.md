@@ -18,3 +18,7 @@ The original prototype was reported working in a Windows VM by the maintainer. D
 Use the full SHA-256 as the filename for new WinLibs ZIPs. Reuse accessible legacy archives after verification. Check SDK entries before extraction and shorten temporary compiler and packaging paths. Paths may contain spaces. If compiler or ZIP paths are too long, choose a short `-BaseDir` such as `C:\PCTools`. Existing kits stay in place. Exercise `tests/Test-Layout.ps1` at the 259/260 file and 247/248 directory boundaries. Keep staging under the selected parent and preserve the complete random GUID in its compact representation.
 
 Run `tests/Test-Extraction.ps1` and reject excessive paths before writing any entry. Never retry a path violation with `Expand-Archive`.
+
+## SourceForge HTTP 403
+
+The generic Mozilla/5.0 user agent produced HTTP 403 for the NSIS ZIP. Keep the project identifier for curl and Invoke-WebRequest. Preserve the upstream version and URL encoding across mirror attempts. Run `tests/Test-NSIS.ps1` to check partial file cleanup, HTTP and HTML recovery, cache reuse and immediate rejection of an incorrect ZIP digest.

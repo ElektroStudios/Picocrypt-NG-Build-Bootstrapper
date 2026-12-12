@@ -63,8 +63,7 @@ Type the option number and press **Enter**. You can edit your choice before subm
 
 | Dependency | Resolution |
 | --- | --- |
-| Git | Reuses a working installation or installs `Git.Git` using WinGet when standalone source acquisition requires it. |
-| WinGet | Attempts App Installer registration, then the official Microsoft.WinGet.Client recovery mechanism, when Git provisioning needs it. |
+| Git | Reuses working Git or caches verified [MinGit](https://github.com/git-for-windows/git/releases) in the toolchain directory when required. |
 | Go | Reads the exact Go version from the upstream Windows build action and checks it against the minimum and any supported toolchain directive in `src/go.mod`. Reuses compatible Windows x64 installations or cached distributions; otherwise downloads the official ZIP and verifies its SHA-256 against the Go release index. |
 | MinGW-w64 / GCC / Binutils | Extracts exact GCC and Binutils requirements from the upstream GUI build script. Checks installed compilers and reusable caches, or discovers matching WinLibs assets through the GitHub Releases API. Filters known Binutils mismatches using release metadata, verifies the published SHA-256 and probes GCC, the Windows x64 target and windres after extraction. |
 | NSIS | Needed only for `All`. Reads the archive URL, version and SHA-256 from the upstream NSIS provisioning script. Reuses an exact-version installation or extracted cache, then verifies and extracts the official ZIP locally if needed. The bootstrapper never installs NSIS system-wide. |
@@ -73,7 +72,7 @@ Type the option number and press **Enter**. You can edit your choice before subm
 
 Requirements are derived from the selected checkout, not from hardcoded current release numbers. The `go` directive is a minimum requirement, while the supported literal CI Go pin and the compiler versions checked by upstream are exact versions for this build. Unsupported or ambiguous declarations fail explicitly. WinLibs downloads use stable x64 POSIX/SEH/UCRT ZIP assets and require a published asset digest. Candidate release notes are used to reject known mismatches, never to replace actual executable validation.
 
-New WinLibs toolchains are staged and probed before being moved into the reusable cache. Go, NSIS and UPX cache directories are versioned; WinLibs cache names include the archive identity and a digest prefix. Downloaded archives are also retained for reuse. Incompatible existing caches are not silently overwritten. Only Git provisioning and WinGet recovery can install software outside the toolchain cache.
+New WinLibs toolchains are staged and probed before being moved into the reusable cache. Go, NSIS and UPX cache directories are versioned; WinLibs cache names include the archive identity and a digest prefix. Downloaded archives are also retained for reuse. Incompatible existing caches are not silently overwritten. Git and NSIS provisioning use portable packages.
 
 ### Automated compilation and application deployment
 
@@ -121,12 +120,16 @@ The script still checks SHA-256 before extraction. SourceForge can return HTML i
 
 - 64-bit Windows 10 or Windows 11 on x64, with Windows PowerShell 5.1. The selected upstream Go and toolchain versions must support the host OS.
 - A writable source, toolchain and output location. Short local paths are recommended. The resource compiler receives individual GCC options so a directory such as `C:\Nueva carpeta` does not split the compiler command. The script selects the verified MinGW directory first on the process PATH for windres and CGO.
-- Internet access for the initial source checkout, missing tools and uncached Go modules. WinGet provisioning requires a supported Windows installation with functional AppX/MSIX deployment, applicable network access and permissions. Elevation may be necessary for installers.
+- Internet access for the initial source checkout, missing tools and uncached Go modules.
 - Sufficient free disk space for Go, MinGW-w64, cached archives, modules and build artifacts.
 
 Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a supported environment. No separate installation of PowerShell 7, LLVM, Python or Visual Studio is required by this local build configuration. The bootstrapper compiles the upstream resource files directly rather than running the CI-only GUI wrapper, which also requires LLVM for additional PE resource validation.
 
 ## Usage
+
+### Portable dependencies
+
+The first MinGit download uses the latest stable x64 ZIP and its SHA-256 from the official GitHub release. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. The bootstrapper does not require WinGet.
 
 ### Windows path length
 
@@ -240,7 +243,7 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 
 ### NSIS download troubleshooting
 
-When no matching compiler is available, the bootstrapper checks the cached ZIP before downloading the portable archive specified by upstream. With `curl.exe`, the script reports HTTP status, content type and byte count. The final PowerShell fallback accepts direct SourceForge responses only. Non-ZIP responses can trigger another SourceForge endpoint; a valid ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
+When no matching compiler is available, the bootstrapper checks the cached ZIP before downloading the portable archive specified by upstream. The bootstrapper identifies itself to SourceForge. If the upstream URL returns HTTP 403 or HTML, it tries the project download page and alternate HTTPS mirrors for the same file. With `curl.exe`, the script reports HTTP status, content type and byte count. The final PowerShell fallback accepts direct SourceForge responses only. A ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
 
 ## AI Agent Support
 
@@ -266,7 +269,7 @@ These files are for contributors and AI agents only. They are not required to ru
 - **Packaging:** Outputs are locally built and unsigned, not official signed or attested releases. An interrupted or forcibly terminated installer build may leave temporary source artifacts or backups; inspect the retained `.nsis-backup-*` directories before removing them.
 - **Validation:** Tested on Windows x64, covering dependency provisioning, GUI and CLI compilation, and NSIS installer generation. The bootstrapper verifies GUI version metadata, expected output files and basic executable headers (MZ), and records SHA-256 checksums in `build-info.txt`. Unlike upstream CI, the bootstrapper does not use LLVM `llvm-readobj` to check every PE resource type or automatically run the upstream Go test suite.
 - **Network access:** `-NoInstall` is not an offline guarantee. Normal Go module downloads and Git source acquisition may still need the network.
-- **Windows support:** Stripped-down Windows or Windows Server Core installations may not support WinGet or the GUI.
+- **Windows support:** Stripped-down Windows or Windows Server Core installations may not support the GUI.
 
 Further testing and contributions are welcome.
 

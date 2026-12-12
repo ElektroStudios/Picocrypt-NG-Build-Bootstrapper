@@ -18,6 +18,12 @@ if ($ast.Extent.Text -match 'NSIS\.NSIS' -or (Get-Command Ensure-NSIS).Definitio
 }
 $base = Join-Path ([IO.Path]::GetTempPath()) ('NSIS test ' + [guid]::NewGuid().ToString('N'))
 $script:temporaryPaths = [Collections.Generic.List[string]]::new()
+foreach ($command in @('Invoke-CurlDownload','Receive-DownloadFile')) {
+    $body = (Get-Command $command).Definition
+    if ($body -match 'Mozilla/5\.0' -or $body -notmatch 'Picocrypt-NG-Build-Bootstrapper') {
+        throw "Unexpected SourceForge user agent in $command"
+    }
+}
 $script:requests = 0
 $script:installed = ''
 $NoInstall = $false
@@ -33,7 +39,19 @@ function Capture($Exe,$Arguments) {
 function Receive-DownloadFile([string]$Uri,[string]$Path,[int]$TimeoutSec,[switch]$SourceForge) {
     $script:requests++
     if (-not $SourceForge) { throw 'Expected SourceForge transport' }
-    if ($script:requests -eq 1) { [IO.File]::WriteAllText($Path,'<html>'); return }
+    if (Test-Path -LiteralPath $Path) { throw 'Partial download was not removed' }
+    if ($script:requests -eq 1) {
+        [IO.File]::WriteAllText($Path,'Forbidden')
+        throw 'HTTP 403'
+    }
+    if ($script:requests -eq 2) {
+        if ($Uri -cne 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.97/nsis-3.97.zip/download') { throw 'Wrong project URL' }
+        [IO.File]::WriteAllText($Path,'<html>')
+        return
+    }
+    if ($script:requests -eq 3 -and $Uri -cne 'https://netix.dl.sourceforge.net/project/nsis/NSIS%203/3.97/nsis-3.97.zip') {
+        throw 'Wrong mirror URL'
+    }
     [IO.File]::Copy($fixture,$Path)
 }
 try {
@@ -59,17 +77,17 @@ try {
     if ($script:requests -or (Test-Path -LiteralPath $cache)) { throw 'Unexpected provisioning' }
     $NoInstall = $false
     $result = Ensure-NSIS $cache $base
-    if ($script:requests -ne 2 -or [IO.File]::ReadAllText($result) -ne 'fixture') { throw 'Portable download failed' }
+    if ($script:requests -ne 3 -or [IO.File]::ReadAllText($result) -ne 'fixture') { throw 'Portable download failed' }
     $NoInstall = $true
     if ((Ensure-NSIS $cache $base) -ne $result) { throw 'Warm cache ignored' }
     $NoInstall = $false
     Remove-Item -LiteralPath (Join-Path $cache 'NSIS-3.97') -Recurse -Force
-    if ((Ensure-NSIS $cache $base) -ne $result -or $script:requests -ne 2) { throw 'ZIP was downloaded again' }
+    if ((Ensure-NSIS $cache $base) -ne $result -or $script:requests -ne 3) { throw 'ZIP was downloaded again' }
     [IO.File]::WriteAllText($manifest,$source.Replace($hash,('0' * 64)))
     $other = Join-Path $base 'other'
     Assert-Rejected { Ensure-NSIS $other $base } 'ZIP checksum mismatch'
-    if ($script:requests -ne 3 -or (Test-Path -LiteralPath (Join-Path $other 'NSIS-3.97'))) { throw 'Hash failure ignored' }
-    Write-Host 'PASS: NSIS portable provisioning, reuse, NoInstall and integrity'
+    if ($script:requests -ne 4 -or (Test-Path -LiteralPath (Join-Path $other 'NSIS-3.97'))) { throw 'Hash failure ignored' }
+    Write-Host 'PASS: NSIS HTTP 403 recovery, HTML rejection, reuse, NoInstall and integrity'
 } finally {
     if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
 }
