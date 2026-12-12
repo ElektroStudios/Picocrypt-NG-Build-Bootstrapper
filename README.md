@@ -8,7 +8,7 @@
 
 ## Overview
 
-This repository provides `picocrypt_ng_build_bootstrapper.ps1`, a standalone, interactive PowerShell script designed to automate the entire [Picocrypt NG](https://github.com/Picocrypt-NG/Picocrypt-NG) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the GUI and CLI applications and generating the corresponding NSIS installer.
+This repository provides [`src/picocrypt_ng_build_bootstrapper.ps1`](src/picocrypt_ng_build_bootstrapper.ps1), a standalone, interactive PowerShell script designed to automate the entire [Picocrypt NG](https://github.com/Picocrypt-NG/Picocrypt-NG) build process for 64-bit Windows, from obtaining the source code, preparing the build environment and installing missing dependencies to compiling the GUI and CLI applications and generating the corresponding NSIS installer.
 
 You can download and run the script on its own: it automatically clones the official Picocrypt NG `main` branch if no local source checkout is available beside it. Alternatively, place it in an existing Picocrypt NG repository root or specify `-RepoDir` to build that particular checkout.
 
@@ -41,7 +41,7 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 ### Automatic source acquisition
 
 - **Standalone mode:** Clones the official `https://github.com/Picocrypt-NG/Picocrypt-NG.git` repository at the `main` branch into a `Picocrypt-NG` subdirectory alongside the script. New clones retain Git history and tags and initialize submodules.
-- **Existing checkout mode:** Builds the source beside the script or the checkout specified with `-RepoDir`, without automatically updating or changing its branch.
+- **Existing checkout mode:** Builds the checkout containing the separately downloaded script or the checkout specified with `-RepoDir`, without automatically updating or changing its branch.
 - **Explicit source updates:** Reuses the standalone checkout by default, after checking its repository root, origin and branch. `-UpdateSource` fetches and fast-forwards a clean official clone without resetting, discarding changes or switching branches.
 
 ### Interactive build configuration
@@ -138,13 +138,19 @@ The `All` target is case-insensitive. Byte counts and release totals follow the 
 
 ### Option 1 — Run the standalone script (recommended)
 
-1. Download [`picocrypt_ng_build_bootstrapper.ps1`](picocrypt_ng_build_bootstrapper.ps1), or download this repository as a ZIP and extract it.
-2. Save it to a writable folder such as `C:\Picocrypt-NG-Build-Bootstrapper`.
-3. Open a 64-bit Windows PowerShell console in that folder and run:
+**Full repository** — Clone or extract this repository to a writable path without spaces, such as `C:\Picocrypt-NG-Build-Bootstrapper`. Open a 64-bit Windows PowerShell console in the repository root and run
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\src\picocrypt_ng_build_bootstrapper.ps1"
+```
+
+**Single file** — Download [`picocrypt_ng_build_bootstrapper.ps1`](https://raw.githubusercontent.com/ElektroStudios/Picocrypt-NG-Build-Bootstrapper/main/src/picocrypt_ng_build_bootstrapper.ps1) and run this command from the folder containing the file
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\picocrypt_ng_build_bootstrapper.ps1"
 ```
+
+The examples below use the repository layout. For a separate download, omit `src\` from the script path. In a full clone or ZIP, the script recognizes the root by its README and `tests/` directory. Generated files keep their previous locations outside `src/`. A separate download uses its own folder as the starting point.
 
 Select the desired target (option `4` builds all three executables), review the configuration and select Y to proceed. The script will obtain the official source and missing compilation dependencies, then compile and package Picocrypt NG.
 
@@ -152,7 +158,8 @@ The resulting directory structure will be similar to:
 
 ```text
 Picocrypt-NG-Build-Bootstrapper/
-├── picocrypt_ng_build_bootstrapper.ps1
+├── src/
+│   └── picocrypt_ng_build_bootstrapper.ps1
 ├── Picocrypt-NG/
 │   ├── .git/
 │   ├── src/
@@ -181,7 +188,7 @@ The example shows the output of the `All` target. Toolchain directories appear o
 By default, the script reuses the existing standalone checkout. To obtain newer official commits, run:
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -UpdateSource
+.\src\picocrypt_ng_build_bootstrapper.ps1 -UpdateSource
 ```
 
 This update is fast-forward-only and requires a clean checkout on the official `main` branch. Divergent history and local changes are not discarded.
@@ -191,7 +198,7 @@ This update is fast-forward-only and requires a clean checkout on the official `
 Place the script in the root of your existing Picocrypt NG checkout, or specify the source path explicitly from PowerShell:
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -RepoDir 'D:\Projects\Picocrypt-NG'
+.\src\picocrypt_ng_build_bootstrapper.ps1 -RepoDir 'D:\Projects\Picocrypt-NG'
 ```
 
 The existing source is built as-is, without cloning, fetching, pulling or switching branches. The default cache remains beside the selected checkout.
@@ -199,31 +206,31 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 ### Unattended build
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -Targets All -AssumeYes -NoPause
+.\src\picocrypt_ng_build_bootstrapper.ps1 -Targets All -AssumeYes -NoPause
 ```
 
 ### Portable GUI with an existing toolchain
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -Targets GUI -NoInstall
+.\src\picocrypt_ng_build_bootstrapper.ps1 -Targets GUI -NoInstall
 ```
 
 ### Both executables without an installer
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -Targets Both
+.\src\picocrypt_ng_build_bootstrapper.ps1 -Targets Both
 ```
 
 ### Build with optional UPX compression
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -Targets All -Compress
+.\src\picocrypt_ng_build_bootstrapper.ps1 -Targets All -Compress
 ```
 
 ### Custom toolchain and output directories
 
 ```powershell
-.\picocrypt_ng_build_bootstrapper.ps1 -BaseDir 'D:\BuildTools\PicocryptNG' -DistDir 'D:\Builds\PicocryptNG'
+.\src\picocrypt_ng_build_bootstrapper.ps1 -BaseDir 'D:\BuildTools\PicocryptNG' -DistDir 'D:\Builds\PicocryptNG'
 ```
 
 ### NSIS download troubleshooting

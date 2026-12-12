@@ -2,7 +2,7 @@
 
 ## Scope
 
-This repository maintains one self-contained `picocrypt_ng_build_bootstrapper.ps1`, not Picocrypt NG itself. The official upstream is `https://github.com/Picocrypt-NG/Picocrypt-NG.git`, branch `main`. The local bootstrapper targets x64 Windows 10/11 with Windows PowerShell 5.1. Do not import platform assumptions or requirements from unrelated bootstrappers. The separate legacy Windows CLI, signing/attestation workflows and other platforms are outside scope.
+This repository maintains one self-contained `src/picocrypt_ng_build_bootstrapper.ps1`, not Picocrypt NG itself. The official upstream is `https://github.com/Picocrypt-NG/Picocrypt-NG.git`, branch `main`. The local bootstrapper targets x64 Windows 10/11 with Windows PowerShell 5.1. Do not import platform assumptions or requirements from unrelated bootstrappers. The separate legacy Windows CLI, signing/attestation workflows and other platforms are outside scope.
 
 ## Target and parameter contracts
 
@@ -22,7 +22,7 @@ Never select a target on Enter, invalid input or omission of a parameter. Prompt
 
 ```text
 Picocrypt-NG-Build-Bootstrapper/
-├── picocrypt_ng_build_bootstrapper.ps1
+├── src/picocrypt_ng_build_bootstrapper.ps1
 ├── Picocrypt-NG/
 ├── Picocrypt-NG-toolchain/
 │   ├── Go-<version>/
@@ -53,3 +53,7 @@ Use regional grouping for displayed counts and sizes. Keep versions, checksums, 
 ## Git working tree
 
 Keep bootstrapper reports, backups and private packaging stages outside the upstream checkout. Never edit upstream Git ignore rules, index or tracked files to hide generated artifacts. Compare Git status before and after a repeated build, including untracked files. Preserve pre-existing changes and recovery files. Keep GUI and CLI executables in src and the NSIS installer in dist/windows. Save reports and displaced artifacts in the sibling Picocrypt-NG-build directory. Verify Git status, collisions and rollback in an isolated checkout. Run `tests/Test-GitStatus.ps1` with Git available.
+
+## Repository layout
+
+Keep `src/picocrypt_ng_build_bootstrapper.ps1` self-contained and keep `tests/` at the repository root. Update README links, test paths and `.sonarcloud.properties` together. Run `tests/Test-Layout.ps1` after layout changes. Preserve the root working directories for full checkouts and the script directory for individual downloads, including standalone folders named `src`. Preserve the release asset filename.

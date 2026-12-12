@@ -70,6 +70,19 @@ $script:temporaryPaths = New-Object System.Collections.Generic.List[string]
 $script:success = $false
 $script:wasCancelled = $false
 
+function Get-BootstrapperRoot([string] $ScriptDirectory) {
+    # Recognize the repository layout without treating every folder named src as a checkout.
+    $directory = [IO.DirectoryInfo]::new($ScriptDirectory)
+    if ($directory.Name -ieq 'src' -and $directory.Parent) {
+        $parent = $directory.Parent.FullName
+        if ((Test-Path -LiteralPath (Join-Path $parent 'tests') -PathType Container) -and
+            (Test-Path -LiteralPath (Join-Path $parent 'README.md') -PathType Leaf)) {
+            return $parent
+        }
+    }
+    return $directory.FullName
+}
+
 # Read a complete line so users can edit the choice before pressing Enter.
 function Read-MenuChoice([string] $Prompt, [string[]] $Allowed) {
     while ($true) {
@@ -1087,7 +1100,7 @@ try {
         if ($choice -eq '0') { $script:wasCancelled = $true; exit 0 }
         $Targets = @('Exit','GUI','CLI','Both','All')[[int]$choice]
     }
-    $scriptRoot = $PSScriptRoot
+    $scriptRoot = Get-BootstrapperRoot $PSScriptRoot
     $standalone = $false
     if ($RepoDir) {
         $root = Resolve-FullPath $RepoDir

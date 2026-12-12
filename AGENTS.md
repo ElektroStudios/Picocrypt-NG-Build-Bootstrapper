@@ -21,3 +21,7 @@ If the preferred copy is unavailable, use the identical alternative. Resolve ref
 - Protect source revisions, local modifications, existing files and prior builds. Scope and restore process environment and console encoding; use unique owned staging paths and per-source/cache locks. Check native exit codes, verify manifests and artifacts, and preserve backups if restoration fails.
 - Write English identifiers, comments, console messages and documentation. Keep console headings and spacing consistent with the sibling bootstrappers. Avoid redundant notices and misleading success messages.
 - Keep README, AGENTS.md, CLAUDE.md and both skill trees synchronized with actual behavior. Do not claim tests passed unless executed. Deliver changes as ZIP files and provide English commit suggestions; do not create commits, branches, tags or releases on behalf of the maintainer.
+
+## Repository layout
+
+Maintain the standalone entry point at `src/picocrypt_ng_build_bootstrapper.ps1`. Keep `tests/` at the root and run the PowerShell tests from there. Preserve the existing source, cache and output locations when changing script paths.
