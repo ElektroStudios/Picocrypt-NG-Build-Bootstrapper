@@ -24,7 +24,7 @@ Never select a target on Enter, invalid input or omission of a parameter. Prompt
 Picocrypt-NG-Build-Bootstrapper/
 ├── picocrypt_ng_build_bootstrapper.ps1
 ├── Picocrypt-NG/
-├── picocrypt-ng-toolchain/
+├── Picocrypt-NG-toolchain/
 │   ├── Go-<version>/
 │   ├── MinGW-<package>-<digest>/
 │   ├── NSIS-<version>/
@@ -32,7 +32,7 @@ Picocrypt-NG-Build-Bootstrapper/
 │   ├── downloads/
 │   ├── go-cache/
 │   └── go-mod-cache/
-└── picocrypt-ng-build/
+└── Picocrypt-NG-build/
     └── <timestamp>/
         ├── <selected executables>
         └── build-info.txt

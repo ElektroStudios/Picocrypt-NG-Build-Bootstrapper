@@ -108,8 +108,8 @@ The script still checks SHA-256 before extraction. SourceForge can return HTML i
 | Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description |
 | --- | --- |
 | `-RepoDir <path>` | Build an existing Picocrypt NG checkout. |
-| `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `picocrypt-ng-build` beside the source. |
-| `-BaseDir <path>` | Reusable toolchain/cache directory. Defaults to `picocrypt-ng-toolchain` beside the source. |
+| `-DistDir <path>` | Parent directory for timestamped output folders. Defaults to `Picocrypt-NG-build` beside the source. |
+| `-BaseDir <path>` | Reusable toolchain/cache directory. Defaults to `Picocrypt-NG-toolchain` beside the source. |
 | `-Targets <name>` | GUI, CLI, Both or All. Omit for interactive selection. `-Target` is an alias. |
 | `-UpdateSource` | Fast-forward the clean official standalone checkout. |
 | `-NoInstall` | Disable downloading or installing missing build tools; not an offline guarantee. |
@@ -150,7 +150,7 @@ Picocrypt-NG-Build-Bootstrapper/
 │   ├── src/
 │   ├── dist/
 │   └── VERSION
-├── picocrypt-ng-toolchain/
+├── Picocrypt-NG-toolchain/
 │   ├── Go-<version>/ (if downloaded)
 │   ├── MinGW-<package>-<digest>/ (if downloaded)
 │   ├── NSIS-<version>/ (if downloaded)
@@ -158,7 +158,7 @@ Picocrypt-NG-Build-Bootstrapper/
 │   ├── downloads/
 │   ├── go-cache/
 │   └── go-mod-cache/
-└── picocrypt-ng-build/
+└── Picocrypt-NG-build/
     └── yyyy-MM-dd_HH-mm-ss-fff/
         ├── Picocrypt-NG-portable.exe
         ├── Picocrypt-NG-cli.exe

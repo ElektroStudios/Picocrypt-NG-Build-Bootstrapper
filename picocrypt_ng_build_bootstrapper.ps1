@@ -19,9 +19,9 @@
 .PARAMETER RepoDir
     Existing Picocrypt NG checkout. It is not updated or switched.
 .PARAMETER BaseDir
-    Toolchain cache directory. Defaults to picocrypt-ng-toolchain beside the source checkout.
+    Toolchain cache directory. Defaults to Picocrypt-NG-toolchain beside the source checkout.
 .PARAMETER DistDir
-    Build output parent. Defaults to picocrypt-ng-build beside the source checkout.
+    Build output parent. Defaults to Picocrypt-NG-build beside the source checkout.
 .PARAMETER Targets
     GUI, CLI, Both or All (All additionally builds the NSIS installer).
     Omit for interactive selection; -Target is an alias.
@@ -1031,8 +1031,8 @@ try {
         $root = Join-Path $scriptRoot 'Picocrypt-NG'
     }
     $storageRoot = if ($standalone) { $scriptRoot } else { Get-ParentDirectory $root }
-    $script:cacheRoot = if ($BaseDir) { Resolve-FullPath $BaseDir } else { Join-Path $storageRoot 'picocrypt-ng-toolchain' }
-    $outputRoot = if ($DistDir) { Resolve-FullPath $DistDir } else { Join-Path $storageRoot 'picocrypt-ng-build' }
+    $script:cacheRoot = if ($BaseDir) { Resolve-FullPath $BaseDir } else { Join-Path $storageRoot 'Picocrypt-NG-toolchain' }
+    $outputRoot = if ($DistDir) { Resolve-FullPath $DistDir } else { Join-Path $storageRoot 'Picocrypt-NG-build' }
     if (-not $standalone -and $UpdateSource) { throw '-UpdateSource cannot modify an existing checkout.' }
     if ((Is-Within $script:cacheRoot $root) -or (Is-Within $outputRoot $root) -or
         (Is-Within $root $script:cacheRoot) -or (Is-Within $root $outputRoot)) {

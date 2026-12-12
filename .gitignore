@@ -1,7 +1,7 @@
 # Local source, generated binaries and reusable toolchain cache.
 /Picocrypt-NG/
-/picocrypt-ng-build/
-/picocrypt-ng-toolchain/
+/Picocrypt-NG-build/
+/Picocrypt-NG-toolchain/
 /.picocrypt-ng-clone-*/
 
 release notes.md
