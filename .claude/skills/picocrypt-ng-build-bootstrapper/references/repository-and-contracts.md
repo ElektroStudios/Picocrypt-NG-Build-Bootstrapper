@@ -42,10 +42,14 @@ Only necessary tool directories appear. Standalone cache and output paths are si
 
 ## Output, dependencies and verification
 
-Publish selected binaries and build-info.txt to src in existing checkouts. Place the NSIS installer in dist/windows when building All.
+Publish selected binaries to src in existing checkouts. Place the NSIS installer in dist/windows when building All.
 
-Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script backs up conflicting output names under `.previous-<id>` in each destination and attempts to restore them if publication fails. Unrelated files stay in place.
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `Picocrypt-NG-build/checkout-<run>/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
 Handle the All target consistently regardless of capitalization. Group byte counts and release totals using the current culture.
 
 Use regional grouping for displayed counts and sizes. Keep versions, checksums, identifiers and machine inputs literal. Run the offline scripts in `tests/` individually with `-NoProfile` (`Test-Downloads.ps1`, `Test-Extraction.ps1`, `Test-Menu.ps1`, `Test-Output.ps1`, `Test-Requirements.ps1`).
+
+## Git working tree
+
+Keep bootstrapper reports, backups and private packaging stages outside the upstream checkout. Never edit upstream Git ignore rules, index or tracked files to hide generated artifacts. Compare Git status before and after a repeated build, including untracked files. Preserve pre-existing changes and recovery files. Keep GUI and CLI executables in src and the NSIS installer in dist/windows. Save reports and displaced artifacts in the sibling Picocrypt-NG-build directory. Verify Git status, collisions and rollback in an isolated checkout. Run `tests/Test-GitStatus.ps1` with Git available.

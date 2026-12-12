@@ -963,17 +963,26 @@ function Build-Installer([string] $Root, [string] $Makensis, [string] $Stage, [s
 function Resolve-BuildOutput([string] $SourceRoot, [string] $Parent, [bool] $Standalone, [string] $Override) {
     if ($Override) { return [pscustomobject]@{ InCheckout=$false; Path=(Resolve-FullPath $Override) } }
     if ($Standalone) { return [pscustomobject]@{ InCheckout=$false; Path=(Join-Path $Parent 'Picocrypt-NG-build') } }
-    return [pscustomobject]@{ InCheckout=$true; Path=(Join-Path $SourceRoot 'src') }
+    return [pscustomobject]@{ InCheckout=$true; History=(Join-Path $Parent 'Picocrypt-NG-build'); Path=(Join-Path $SourceRoot 'src') }
 }
 
 # Only move validated, staged artifacts. Never clean the checkout's output
 # directory. Preserve colliding names and roll the batch back on failure.
 function Publish-CheckoutFiles([string] $Stage, [string] $Directory, [string] $InstallerDirectory = '') {
-    $id = '.previous-' + [guid]::NewGuid().ToString('N')
+    # Staging and history share the external build root, outside the source.
+    $parent = Split-Path -Parent $Stage
+    Assert-SafeDirectory $parent
+    $history = Join-Path $parent ('checkout-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    $manifest = Join-Path $Stage 'build-info.txt'
+    $report = Join-Path $history 'build-info.txt'
+    $previous = Join-Path $history 'previous'
+    $info = Get-Item -LiteralPath $manifest -Force -ErrorAction Stop
+    if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid build manifest.' }
+    New-Item -ItemType Directory -Path $history -ErrorAction Stop | Out-Null
     $moves = [Collections.Generic.Stack[object]]::new()
-    $backups = @{}
     try {
         foreach ($item in @(Get-ChildItem -LiteralPath $Stage -Force)) {
+            if ($item.Name -eq 'build-info.txt') { continue }
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link: $($item.FullName)" }
             $folder = if ($InstallerDirectory -and $item.Name -eq 'Picocrypt-NG-Setup.exe') { $InstallerDirectory } else { $Directory }
             Assert-SafeDirectory $folder
@@ -984,17 +993,15 @@ function Publish-CheckoutFiles([string] $Stage, [string] $Directory, [string] $I
                 if ($prior.PSIsContainer -ne $item.PSIsContainer -or ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                     throw "Incompatible output path: $dest"
                 }
-                if (-not $backups.ContainsKey($folder)) {
-                    $backups[$folder] = Join-Path $folder $id
-                    New-Item -ItemType Directory -Path $backups[$folder] -ErrorAction Stop | Out-Null
-                }
-                $saved = Join-Path $backups[$folder] $item.Name
+                [void][IO.Directory]::CreateDirectory($previous)
+                $saved = Join-Path $previous $item.Name
                 if ($item.PSIsContainer) { [IO.Directory]::Move($dest,$saved) } else { [IO.File]::Move($dest,$saved) }
                 $moves.Push(@{ From=$saved; To=$dest; Folder=$item.PSIsContainer })
             }
             if ($item.PSIsContainer) { [IO.Directory]::Move($item.FullName,$dest) } else { [IO.File]::Move($item.FullName,$dest) }
             $moves.Push(@{ From=$dest; To=$item.FullName; Folder=$item.PSIsContainer })
         }
+        [IO.File]::Move($manifest,$report)
     } catch {
         while ($moves.Count) {
             $move = $moves.Pop()
@@ -1004,12 +1011,18 @@ function Publish-CheckoutFiles([string] $Stage, [string] $Directory, [string] $I
         }
         throw
     }
-    foreach ($backup in $backups.Values) { Write-Host "Previous files: $backup" }
+    Write-Host "Build report: $report"
+    if (Test-Path -LiteralPath $previous) { Write-Host "Previous files: $previous" }
 }
 
 function Publish-Build([string] $Root, [string] $Stage, [string] $Final, [string] $Version, [string] $Go, [string] $Gcc, [string] $Mode) {
     Step 'Validating artifacts and writing build manifest'
-    $artifacts = @(Get-ChildItem -LiteralPath $Stage -File -Filter '*.exe' | Sort-Object Name)
+    $artifacts = @(Get-ChildItem -LiteralPath $Stage -Force | Sort-Object Name)
+    foreach ($entry in $artifacts) {
+        if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected staging entry: $($entry.Name)"
+        }
+    }
     $expected = @()
     if ($Mode -in @('GUI','Both','All')) { $expected += 'Picocrypt-NG-portable.exe' }
     if ($Mode -in @('CLI','Both','All')) { $expected += 'Picocrypt-NG-cli.exe' }
@@ -1104,6 +1117,17 @@ try {
     Write-Host "Source mode : $mode"
     Write-Host "Toolchain   : $($script:cacheRoot)"
     Write-Host "Output      : $outputRoot"
+    $stageParent = $outputRoot
+    if ($checkoutOutput) {
+        $stageParent = $layout.History
+        Assert-SafeDirectory $stageParent
+        foreach ($other in @($root,$script:cacheRoot)) {
+            if ((Is-Within $stageParent $other) -or (Is-Within $other $stageParent)) {
+                throw "Checkout history must be separate from source and toolchain: $stageParent"
+            }
+        }
+        Write-Host "History     : $stageParent"
+    }
     if ($checkoutOutput -and $Targets -eq 'All') { Write-Host "Installer   : $(Join-Path $root 'dist\windows')" }
     Write-Host "Targets     : $Targets (x64)"
     Write-Host "UPX         : $([bool]$Compress)"
@@ -1169,9 +1193,11 @@ try {
         $timestamp = [DateTime]::Now.ToString('yyyy-MM-dd_HH-mm-ss-fff')
         $final = if ($checkoutOutput) { $outputRoot } else { Join-Path $outputRoot $timestamp }
         if (-not $checkoutOutput -and (Test-Path -LiteralPath $final)) { throw "Output already exists: $final" }
-        $stage = Join-Path $outputRoot ('.staging-' + [guid]::NewGuid().ToString('N'))
+        Assert-SafeDirectory $stageParent
+        [void][IO.Directory]::CreateDirectory($stageParent)
+        $stage = Join-Path $stageParent ('.staging-' + [guid]::NewGuid().ToString('N'))
+        [void] (New-Item -ItemType Directory -Path $stage -ErrorAction Stop)
         $script:temporaryPaths.Add($stage)
-        [void] (New-Item -ItemType Directory -Path $stage)
         $modulePath = Join-Path $root 'src\go.mod'
         $sumPath = Join-Path $root 'src\go.sum'
         $moduleHash = (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash
