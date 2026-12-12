@@ -859,17 +859,6 @@ function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
     $zip = Join-Path $CacheRoot "downloads\nsis-$version.zip"
     $exe = Find-NSIS $cached $pattern
     if ($exe) { return $exe }
-    if (-not $NoInstall -and -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
-        Step "Installing NSIS $version through WinGet"
-        try {
-            $winget = Ensure-WinGet
-            Invoke-Native $winget @('install','--id','NSIS.NSIS','--exact','--version',$version,'--source','winget','--silent','--disable-interactivity','--accept-package-agreements','--accept-source-agreements','--no-upgrade')
-        } catch { Write-Warning $_.Exception.Message }
-        Refresh-Path
-        $exe = Find-NSIS $cached $pattern
-        if ($exe) { return $exe }
-        Write-Warning 'WinGet did not provide the required NSIS version. Trying the verified portable archive.'
-    }
     if (Test-Path -LiteralPath $destination) { throw "Cached NSIS kit invalid: $destination" }
     if ($NoInstall) { throw "NSIS $version missing (-NoInstall)." }
     if (Test-Path -LiteralPath $zip -PathType Leaf) {
@@ -907,10 +896,10 @@ function Ensure-NSIS([string] $CacheRoot, [string] $Root) {
             }
         }
         if (-not $verified) {
-            throw "NSIS download failed. Install NSIS $version from https://nsis.sourceforge.io/Download or save the official ZIP to $zip (required SHA-256: $digest), then rerun."
+            throw "NSIS download failed. Save the official ZIP to $zip (required SHA-256: $digest), then rerun."
         }
     }
-    Step "Extracting NSIS $version"
+    Step "Extracting portable NSIS $version"
     Extract-VerifiedZip $zip $destination $relative
     if ((Capture $cached @('-VERSION')) -notmatch $pattern) { throw 'Extracted NSIS has unexpected version.' }
     return $cached
@@ -1234,6 +1223,7 @@ try {
     Write-Host "Targets     : $Targets (x64)"
     Write-Host "UPX         : $([bool]$Compress)"
     Write-Host "Update      : $([bool]$UpdateSource)"
+    if ($Targets -eq 'All') { Write-Host 'NSIS        : Reuse existing compiler or verified portable ZIP (no installation)' }
     Write-Host "Install     : $(-not $NoInstall)"
     if (-not $AssumeYes) {
         if ([Console]::IsInputRedirected) { throw 'Confirmation requires a console. Specify -Targets and -AssumeYes.' }

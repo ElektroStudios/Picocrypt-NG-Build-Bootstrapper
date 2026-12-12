@@ -64,16 +64,16 @@ Type the option number and press **Enter**. You can edit your choice before subm
 | Dependency | Resolution |
 | --- | --- |
 | Git | Reuses a working installation or installs `Git.Git` using WinGet when standalone source acquisition requires it. |
-| WinGet | Attempts App Installer registration, then the official Microsoft.WinGet.Client recovery mechanism, when Git or NSIS provisioning needs it. |
+| WinGet | Attempts App Installer registration, then the official Microsoft.WinGet.Client recovery mechanism, when Git provisioning needs it. |
 | Go | Reads the exact Go version from the upstream Windows build action and checks it against the minimum and any supported toolchain directive in `src/go.mod`. Reuses compatible Windows x64 installations or cached distributions; otherwise downloads the official ZIP and verifies its SHA-256 against the Go release index. |
 | MinGW-w64 / GCC / Binutils | Extracts exact GCC and Binutils requirements from the upstream GUI build script. Checks installed compilers and reusable caches, or discovers matching WinLibs assets through the GitHub Releases API. Filters known Binutils mismatches using release metadata, verifies the published SHA-256 and probes GCC, the Windows x64 target and windres after extraction. |
-| NSIS | Needed only for `All`. Reads the archive URL, version and SHA-256 from the upstream NSIS provisioning script. Reuses an exact-version installation or extracted cache, otherwise uses a verified cached archive if present or attempts the exact WinGet package followed by the checksum-verified portable ZIP. |
+| NSIS | Needed only for `All`. Reads the archive URL, version and SHA-256 from the upstream NSIS provisioning script. Reuses an exact-version installation or extracted cache, then verifies and extracts the official ZIP locally if needed. The bootstrapper never installs NSIS system-wide. |
 | UPX | Needed only with `-Compress`. Reads the exact version, archive URL and SHA-256 from the upstream Windows build action; reuses a matching tool or downloads the verified ZIP. |
 | Go modules | Uses `go mod download` and `go mod verify` with persistent build and module caches. |
 
 Requirements are derived from the selected checkout, not from hardcoded current release numbers. The `go` directive is a minimum requirement, while the supported literal CI Go pin and the compiler versions checked by upstream are exact versions for this build. Unsupported or ambiguous declarations fail explicitly. WinLibs downloads use stable x64 POSIX/SEH/UCRT ZIP assets and require a published asset digest. Candidate release notes are used to reject known mismatches, never to replace actual executable validation.
 
-New WinLibs toolchains are staged and probed before being moved into the reusable cache. Go, NSIS and UPX cache directories are versioned; WinLibs cache names include the archive identity and a digest prefix. Downloaded archives are also retained for reuse. Incompatible existing caches are not silently overwritten. Git and the optional NSIS WinGet route can install software outside the cache; the other ZIP-based tools are not globally installed.
+New WinLibs toolchains are staged and probed before being moved into the reusable cache. Go, NSIS and UPX cache directories are versioned; WinLibs cache names include the archive identity and a digest prefix. Downloaded archives are also retained for reuse. Incompatible existing caches are not silently overwritten. Only Git provisioning and WinGet recovery can install software outside the toolchain cache.
 
 ### Automated compilation and application deployment
 
@@ -240,7 +240,7 @@ The existing source is built as-is, without cloning, fetching, pulling or switch
 
 ### NSIS download troubleshooting
 
-If WinGet cannot provide the required NSIS version, the bootstrapper attempts the upstream portable ZIP using the same download methods. With `curl.exe`, the script reports HTTP status, content type and byte count. The final PowerShell fallback accepts direct SourceForge responses only. Non-ZIP responses can trigger another SourceForge endpoint; a valid ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, install the exact upstream NSIS version from the [official NSIS download page](https://nsis.sourceforge.io/Download), or place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
+When no matching compiler is available, the bootstrapper checks the cached ZIP before downloading the portable archive specified by upstream. With `curl.exe`, the script reports HTTP status, content type and byte count. The final PowerShell fallback accepts direct SourceForge responses only. Non-ZIP responses can trigger another SourceForge endpoint; a valid ZIP with an incorrect checksum is rejected immediately. If automatic provisioning fails, place the upstream checksum-matching ZIP in the toolchain's `downloads/` directory and rerun normally.
 
 ## AI Agent Support
 

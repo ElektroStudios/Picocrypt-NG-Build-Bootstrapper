@@ -2,7 +2,7 @@
 
 ## Trust and downloads
 
-Only use official Go release metadata and HTTPS archive URLs, WinLibs release assets from `brechtsanders/winlibs_mingw`, upstream-declared NSIS/UPX URLs and hashes, and the official WinGet source or Microsoft WinGet recovery mechanism. Require a valid SHA-256 and compare before extraction/execution. WinGet validates its own package manifests; do not claim this is the same as verifying the upstream portable NSIS ZIP. A matching local executable version does not prove complete cache integrity. Do not disable certificate, digest or Go module verification. If a valid ZIP fails its checksum, stop rather than trying another mirror to bypass it. Non-ZIP responses or network errors can trigger documented endpoint fallback. Existing corrupt archives must be investigated, not silently deleted. Never treat artifact SHA-256 as proof of official release signing.
+Only use official Go release metadata and HTTPS archive URLs, WinLibs release assets from `brechtsanders/winlibs_mingw`, upstream-declared NSIS/UPX URLs and hashes, and the official WinGet source or Microsoft WinGet recovery mechanism. Require a valid SHA-256 and compare before extraction/execution. Use WinGet only for Git. Verify the portable NSIS ZIP against the upstream SHA-256. A matching local executable version does not prove complete cache integrity. Do not disable certificate, digest or Go module verification. If a valid ZIP fails its checksum, stop rather than trying another mirror to bypass it. Non-ZIP responses or network errors can trigger documented endpoint fallback. Existing corrupt archives must be investigated, not silently deleted. Never treat artifact SHA-256 as proof of official release signing.
 
 ## Filesystem and concurrency
 
