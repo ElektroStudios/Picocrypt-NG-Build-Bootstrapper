@@ -24,7 +24,8 @@
     External timestamped output parent. Standalone default: Picocrypt-NG-build.
     Existing checkout default: src/. The installer goes to dist/windows/.
 .PARAMETER Targets
-    GUI, CLI, Both or All (All additionally builds the NSIS installer).
+    GUI, CLI, Both, Installer or All. All publishes both applications and the setup EXE.
+    Installer builds both applications as temporary NSIS inputs and publishes only the setup EXE.
     Omit for interactive selection; -Target is an alias.
 .PARAMETER UpdateSource
     Fast-forward only a clean standalone clone from the official main branch.
@@ -43,7 +44,7 @@ param(
     [string] $BaseDir = '',
     [string] $DistDir = '',
     [Alias('Target')]
-    [ValidateSet('GUI','CLI','Both','All')] [string] $Targets = '',
+    [ValidateSet('GUI','CLI','Both','Installer','All')] [string] $Targets = '',
     [switch] $UpdateSource,
     [switch] $NoInstall,
     [switch] $AssumeYes,
@@ -1314,6 +1315,59 @@ function Build-CLI([string] $Root, [string] $Go, [string] $Output) {
     Require-File $Output
 }
 
+function Select-BuildTarget {
+    $choice = Read-BuildSelection @('Portable GUI','CLI only','Portable GUI + CLI','NSIS installer only','All (GUI + CLI + NSIS installer)')
+    return @('Exit','GUI','CLI','Both','Installer','All')[[int]$choice]
+}
+
+function Assert-BuildExecutable($Artifact) {
+    if ($Artifact.PSIsContainer -or ($Artifact.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected a regular executable: $($Artifact.FullName)"
+    }
+    if ($Artifact.Length -lt 1024) { throw "Unexpectedly small output: $($Artifact.Name)" }
+    $stream = [IO.File]::OpenRead($Artifact.FullName)
+    try {
+        if ($stream.ReadByte() -ne 0x4D -or $stream.ReadByte() -ne 0x5A) { throw "Invalid executable header: $($Artifact.Name)" }
+    } finally { $stream.Dispose() }
+}
+
+function Invoke-TargetBuild([string] $Mode, [string] $Root, [string] $Stage, [string] $Version,
+                            [string] $Go, [string] $MingwBin, [string] $Makensis, [string] $Upx) {
+    # NSIS consumes both applications. Only All publishes them alongside Setup.
+    $work = $Stage
+    if ($Mode -eq 'Installer') {
+        $work = New-StagingPath (Get-ParentDirectory $Stage) '.work-'
+        [void](New-Item -ItemType Directory -Path $work -ErrorAction Stop)
+    }
+    try {
+        $gui = Join-Path $work 'Picocrypt-NG-portable.exe'
+        $cli = Join-Path $work 'Picocrypt-NG-cli.exe'
+        $payload = @()
+        if ($Mode -in @('GUI','Both','All','Installer')) {
+            Build-GUI $Root $Go $MingwBin $gui $Version
+            $payload += $gui
+        }
+        if ($Mode -in @('CLI','Both','All','Installer')) {
+            Build-CLI $Root $Go $cli
+            $payload += $cli
+        }
+        if ($Upx) {
+            Step 'Compressing executables with verified UPX'
+            foreach ($file in $payload) { Invoke-Native $Upx @('--lzma',$file) }
+        }
+        if ($Mode -in @('All','Installer')) {
+            foreach ($file in $payload) { Assert-BuildExecutable (Get-Item -LiteralPath $file -Force) }
+            Build-Installer $Root $Makensis $work $Version
+            if ($Mode -eq 'Installer') {
+                $setup = 'Picocrypt-NG-Setup.exe'
+                [IO.File]::Move((Join-Path $work $setup),(Join-Path $Stage $setup))
+            }
+        }
+    } finally {
+        if ($Mode -eq 'Installer') { Clear-BuildTemporaryPath $work }
+    }
+}
+
 function Build-Installer([string] $Root, [string] $Makensis, [string] $Stage, [string] $Version) {
     Step 'Building NSIS installer using upstream installer.nsi'
     Assert-SafeDirectory (Join-Path $Root 'src')
@@ -1444,7 +1498,7 @@ function Publish-Build([string] $Root, [string] $Stage, [string] $Final, [string
     $expected = @()
     if ($Mode -in @('GUI','Both','All')) { $expected += 'Picocrypt-NG-portable.exe' }
     if ($Mode -in @('CLI','Both','All')) { $expected += 'Picocrypt-NG-cli.exe' }
-    if ($Mode -eq 'All') { $expected += 'Picocrypt-NG-Setup.exe' }
+    if ($Mode -in @('All','Installer')) { $expected += 'Picocrypt-NG-Setup.exe' }
     if (Compare-Object @($expected | Sort-Object) @($artifacts | ForEach-Object { $_.Name })) {
         throw 'Generated executable set does not match the selected targets.'
     }
@@ -1465,11 +1519,7 @@ function Publish-Build([string] $Root, [string] $Stage, [string] $Final, [string
         catch { Write-Verbose $_.Exception.Message }
     }
     foreach ($artifact in $artifacts) {
-        if ($artifact.Length -lt 1024) { throw "Unexpectedly small output: $($artifact.Name)" }
-        $stream = [IO.File]::OpenRead($artifact.FullName)
-        try {
-            if ($stream.ReadByte() -ne 0x4D -or $stream.ReadByte() -ne 0x5A) { throw "Invalid executable header: $($artifact.Name)" }
-        } finally { $stream.Dispose() }
+        Assert-BuildExecutable $artifact
         $hash = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $metadata += "$($artifact.Name): $($artifact.Length.ToString('N0')) bytes; SHA256=$hash"
     }
@@ -1529,9 +1579,13 @@ try {
     }
     if (-not $PSBoundParameters.ContainsKey('Targets')) {
         if ([Console]::IsInputRedirected) { throw 'Interactive target selection requires a console. Specify -Targets.' }
-        $choice = Read-BuildSelection @('Portable GUI','CLI only','Portable GUI + CLI','All (GUI + CLI + NSIS installer)')
-        if ($choice -eq '0') { $script:wasCancelled = $true; exit 0 }
-        $Targets = @('Exit','GUI','CLI','Both','All')[[int]$choice]
+        $Targets = Select-BuildTarget
+        if ($Targets -eq 'Exit') { $script:wasCancelled = $true; exit 0 }
+    }
+    $needsInstaller = $Targets -in @('All','Installer')
+    if ($checkoutOutput -and $Targets -eq 'Installer') {
+        $outputRoot = Join-Path $root 'dist\windows'
+        Assert-SafeDirectory $outputRoot
     }
     $mode = if ($standalone) { 'Standalone' } else { 'Existing checkout' }
     Step 'Picocrypt NG - Build configuration'
@@ -1544,7 +1598,7 @@ try {
     Write-Host "Target        : $Targets (x64)"
     Write-Host "UPX           : $([bool]$Compress)"
     Write-Host "Update        : $([bool]$UpdateSource)"
-    if ($Targets -eq 'All') { Write-Host 'NSIS          : Reuse existing compiler or verified portable ZIP first' }
+    if ($needsInstaller) { Write-Host 'NSIS          : Reuse existing compiler or verified portable ZIP first' }
     Write-Host "Install       : $(-not $NoInstall)"
     if (-not $NoInstall) { Write-Host 'Fallback      : WinGet if portable tools are unavailable (includes WinGet setup if needed).' }
     if (-not $AssumeYes) {
@@ -1578,9 +1632,6 @@ try {
         Write-Host "GCC           : $($requirements.GCC)"
         Write-Host "Binutils      : $($requirements.Binutils)"
         $go = Ensure-Go $goVersion $script:cacheRoot
-        $needsGUI = $Targets -in @('GUI','Both','All')
-        $needsCLI = $Targets -in @('CLI','Both','All')
-        $needsInstaller = $Targets -eq 'All'
         $env:GOROOT = Resolve-FullPath (Join-Path (Get-ParentDirectory $go) '..')
         $env:CGO_ENABLED = '1'
         $env:GOOS = 'windows'
@@ -1616,14 +1667,7 @@ try {
             (Get-FileHash -LiteralPath $sumPath -Algorithm SHA256).Hash -cne $sumHash) {
             throw 'Go module manifests changed during dependency preparation; compilation cancelled.'
         }
-        if ($needsGUI) { Build-GUI $root $go $mingwBin (Join-Path $stage 'Picocrypt-NG-portable.exe') $version }
-        if ($needsCLI) { Build-CLI $root $go (Join-Path $stage 'Picocrypt-NG-cli.exe') }
-        if ($Compress) {
-            Step 'Compressing executables with verified UPX'
-            if ($needsGUI) { Invoke-Native $upx @('--lzma',(Join-Path $stage 'Picocrypt-NG-portable.exe')) }
-            if ($needsCLI) { Invoke-Native $upx @('--lzma',(Join-Path $stage 'Picocrypt-NG-cli.exe')) }
-        }
-        if ($needsInstaller) { Build-Installer $root $makensis $stage $version }
+        Invoke-TargetBuild $Targets $root $stage $version $go $mingwBin $makensis $upx
         if ((Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash -cne $moduleHash -or
             (Get-FileHash -LiteralPath $sumPath -Algorithm SHA256).Hash -cne $sumHash) {
             throw 'Go module manifests changed during the build; distribution not published.'

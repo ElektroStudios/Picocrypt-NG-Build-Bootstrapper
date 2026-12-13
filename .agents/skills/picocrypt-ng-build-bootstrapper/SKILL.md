@@ -36,7 +36,7 @@ Public file transfers can switch from `curl.exe` to foreground BITS and then `In
 
 Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
 
-Only All needs NSIS. If all portable mirrors are unavailable, request the exact upstream version from WinGet and verify the compiler.
+Only All and Installer need NSIS. If all portable mirrors are unavailable, request the exact upstream version from WinGet and verify the compiler.
 
 When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
 

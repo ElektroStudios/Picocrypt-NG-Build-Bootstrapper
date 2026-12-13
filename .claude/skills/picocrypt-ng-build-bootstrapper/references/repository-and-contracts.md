@@ -11,7 +11,8 @@ This repository maintains one self-contained `src/picocrypt_ng_build_bootstrappe
 | 1 | GUI | Picocrypt-NG-portable.exe |
 | 2 | CLI | Picocrypt-NG-cli.exe |
 | 3 | Both | GUI and CLI |
-| 4 | All | GUI, CLI and Picocrypt-NG-Setup.exe |
+| 4 | Installer | Picocrypt-NG-Setup.exe only |
+| 5 | All | GUI, CLI and Picocrypt-NG-Setup.exe |
 | 0 | None | Exit immediately |
 
 Never select a target on Enter, invalid input or omission of a parameter. Prompt again on invalid input. No default target. `-Target` is an alias for `-Targets`; preserve existing callers. `-AssumeYes` requires an explicit target, and skips the confirmation only. `-NoPause` suppresses the final pause. Exit/cancellation must return zero and must not clone, install or build. Failure returns nonzero. Require a console for interactive prompts.
@@ -42,11 +43,11 @@ Only necessary tool directories appear. Standalone cache and output paths are si
 
 ## Output, dependencies and verification
 
-Publish selected binaries to src in existing checkouts. Place the NSIS installer in dist/windows when building All.
+Publish selected binaries to src in existing checkouts. Place the NSIS installer in dist/windows for All and Installer. Installer leaves no new application binaries in src.
 
 Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `Picocrypt-NG-build/2026∕12∕13 00∶59∶43/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
-Handle the All target consistently regardless of capitalization. Group byte counts and release totals using the current culture.
+Handle All and Installer consistently regardless of capitalization. Group byte counts and release totals using the current culture.
 
 Use regional grouping for displayed counts and sizes. Keep versions, checksums, identifiers and machine inputs literal. Run the offline scripts in `tests/` individually with `-NoProfile` (`Test-Downloads.ps1`, `Test-Extraction.ps1`, `Test-Menu.ps1`, `Test-Output.ps1`, `Test-Requirements.ps1`).
 

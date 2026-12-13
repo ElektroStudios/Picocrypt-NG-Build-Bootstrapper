@@ -2,7 +2,7 @@
 
 Preserve working behavior from the supplied prototype and distinguish observed defects from proposed preventive measures.
 
-- **Menu:** the original default All on Enter and option 5 for Exit were explicitly rejected by the maintainer. Never reintroduce an implicit default, including through `-AssumeYes` without an explicit target. Use 0 to exit immediately, reprompt on invalid input, and keep aligned summaries and console spacing consistent with the sibling bootstrappers.
+- **Menu:** option 4 selects Installer. Keep All last at option 5. Never reintroduce an implicit default, including through `-AssumeYes` without an explicit target. Use 0 to exit immediately, reprompt on invalid input, and keep aligned summaries and console spacing consistent with the sibling bootstrappers.
 - **Inherited skills:** the supplied prototype carried unrelated OpenHashTab instructions. Keep the project skill name and references specific to Picocrypt NG; do not import MSI/MSVC/Qt/npm build assumptions.
 - **WinLibs:** GCC version alone is insufficient to identify the required Binutils version. Release notes can reject known mismatches; actual windres output must still be checked. GNU and WinLibs vendor labels differ; allow the known parenthesized labels without weakening numeric matching. Multi-component Binutils versions must not be truncated.
 - **NSIS:** preserve the prototype's recovery path for SourceForge download failures, including diagnostics, exact-version local compiler discovery and verified portable ZIP provisioning without WinGet. An HTML response or invalid ZIP header is not a successful download. Stop on a true ZIP hash mismatch. Always use an absolute installer script path to avoid doubled resource paths.

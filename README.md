@@ -41,9 +41,8 @@ _These screenshots may show an earlier version of the script._
 | 1 | `GUI` | `Picocrypt-NG-portable.exe` |
 | 2 | `CLI` | `Picocrypt-NG-cli.exe` |
 | 3 | `Both` | GUI and CLI executables |
-| 4 | `All` | Both executables and `Picocrypt-NG-Setup.exe` |
-
-UPX compression is optional and disabled by default.
+| 4 | `Installer` | `Picocrypt-NG-Setup.exe` only |
+| 5 | `All` | Both executables and `Picocrypt-NG-Setup.exe` |
 
 ## Requirements
 
@@ -53,7 +52,7 @@ UPX compression is optional and disabled by default.
 
 ## Automatic setup
 
-The script obtains Git when needed and prepares the Go and MinGW-w64 versions specified by the source checkout. Only the installer build uses NSIS. The script reuses an existing compiler or tries a verified portable ZIP before installing NSIS.
+The script obtains Git when needed and prepares the Go and MinGW-w64 versions specified by the source checkout. Only **All** and **Installer** use NSIS. The script reuses an existing compiler or tries a verified portable ZIP before installing NSIS.
 
 The script reuses compatible tools and cached downloads. It can install WinGet automatically if a package needs it.
 
@@ -92,6 +91,9 @@ Run these commands from the folder containing the script.
 # Build the GUI from a local checkout using existing tools
 .\picocrypt_ng_build_bootstrapper.ps1 -RepoDir 'D:\Projects\Picocrypt-NG' -Targets GUI -NoInstall
 
+# Publish only the NSIS installer
+.\picocrypt_ng_build_bootstrapper.ps1 -Targets Installer
+
 # Compress the executables with UPX and package the installer
 .\picocrypt_ng_build_bootstrapper.ps1 -Targets All -Compress
 ```
@@ -100,7 +102,7 @@ Run these commands from the folder containing the script.
 
 | Parameter | Description |
 | --- | --- |
-| `-Targets <name>` | Select `GUI`, `CLI`, `Both`, `All`. Omit for the menu. |
+| `-Targets <name>` | Select `GUI`, `CLI`, `Both`, `All` or `Installer`. Omit for the menu. |
 | `-RepoDir <path>` | Build an existing source checkout. |
 | `-BaseDir <path>` | Choose a separate toolchain cache. |
 | `-DistDir <path>` | Publish to dated folders under an external directory. |
@@ -114,7 +116,6 @@ Run these commands from the folder containing the script.
 
 - **Architecture:** Targets x64 only. The separate Windows 7/8 legacy CLI build and other platforms are outside the current scope.
 - **CLI dependencies:** CLI-only builds still require MinGW-w64. The bootstrapper enables CGO for every target.
-- **Installer packaging:** There is no installer-only target. Building the NSIS installer also builds both executables.
 
 ## AI Agent Support
 
