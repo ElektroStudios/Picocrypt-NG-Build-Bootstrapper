@@ -76,6 +76,6 @@ try {
     Download-Verified $url $archive $digest
     Assert-Rejected { Download-Verified $url $archive ('0' * 64) } 'Cached archive hash mismatch'
     if ($script:calls -ne 'CC') { throw 'Unexpected archive cache behavior' }
-    if ([IO.Directory]::GetFiles($dir,'download-*.part').Length) { throw 'Staging file left behind' }
+    if ([IO.Directory]::GetFiles($dir,'.dl-*.part').Length) { throw 'Staging file left behind' }
     Write-Host 'PASS: download selection, failure, cancellation, cleanup and local progress'
 } finally { Remove-Item -LiteralPath $dir -Recurse -Force }

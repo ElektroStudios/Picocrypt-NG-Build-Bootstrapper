@@ -44,7 +44,7 @@ Only necessary tool directories appear. Standalone cache and output paths are si
 
 Publish selected binaries to src in existing checkouts. Place the NSIS installer in dist/windows when building All.
 
-Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `Picocrypt-NG-build/checkout-<run>/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `Picocrypt-NG-build/2026∕12∕13 00∶59∶43/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
 Handle the All target consistently regardless of capitalization. Group byte counts and release totals using the current culture.
 

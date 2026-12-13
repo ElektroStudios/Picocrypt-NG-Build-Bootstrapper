@@ -56,7 +56,7 @@ See also my other [Build Bootstrapper projects](https://github.com/ElektroStudio
 
 ### Interactive build configuration
 
-Type the option number and press **Enter**. You can edit your choice before submitting it. For confirmation, type **Y** or **N** and press **Enter**. Empty or invalid input repeats the prompt. Enter **0** to exit.
+The script checks workspace paths before target selection. Type the option number and press **Enter**. Enter **0** to exit. Confirm with **Y** or **N** followed by **Enter**. Empty or invalid input repeats the prompt.
 
 | Target | Output |
 | --- | --- |
@@ -137,6 +137,12 @@ Git, Go, MinGW-w64 and NSIS do not need to be manually installed beforehand on a
 
 ## Usage
 
+### Windows output folders
+
+Each new run under `-build` uses local time, for example `2026∕12∕13 00∶59∶43`. The division slash (U+2215) and ratio sign (U+2236) are part of a single folder name. If that name already exists, the next run uses `2026∕12∕13 00∶59∶43 (2)`. Earlier builds stay intact.
+
+Inside a Picocrypt NG checkout, executables still go to `src/` and the installer to `dist/windows/`. Reports and backups use the same date format under `Picocrypt-NG-build/`.
+
 ### Portable dependencies
 
 The first MinGit download uses the latest stable x64 ZIP and verifies its SHA-256 using the official GitHub release or Scoop Main metadata. Later runs use the local executable without a release lookup. `-NoInstall` allows existing tools only. Portable acquisition does not require WinGet.
@@ -155,7 +161,7 @@ Before building the application, the script compiles a C file including the Wind
 
 Existing checkouts receive selected binaries in `src/`. The `All` target also publishes the NSIS installer in `dist/windows/`.
 
-Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `Picocrypt-NG-build/checkout-<run>/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
+Standalone builds and explicit `-DistDir` overrides keep their timestamped directories. In an existing checkout, the script stages packages outside the source and stores `build-info.txt` and any displaced artifacts in the sibling `Picocrypt-NG-build/2026∕12∕13 00∶59∶43/` directory. Backups are under `previous/`. The configuration shows the history root. Failed publication attempts to restore the previous files. Older reports and backups are left untouched.
 
 The `All` target is case-insensitive. Byte counts and release totals follow the regional number format.
 
@@ -196,7 +202,7 @@ Picocrypt-NG-Build-Bootstrapper/src/
 │   ├── go-cache/
 │   └── go-mod-cache/
 └── Picocrypt-NG-build/
-    └── yyyy-MM-dd_HH-mm-ss-fff/
+    └── 2026∕12∕13 00∶59∶43/
         ├── Picocrypt-NG-portable.exe
         ├── Picocrypt-NG-cli.exe
         ├── Picocrypt-NG-Setup.exe
