@@ -14,16 +14,6 @@ You can download and run the script on its own: it automatically clones the offi
 
 It complements the official [`build-windows-gui.ps1`](https://github.com/Picocrypt-NG/Picocrypt-NG/blob/main/.github/scripts/build-windows-gui.ps1) script and follows the Windows build and packaging configuration used by the upstream [Windows build action](https://github.com/Picocrypt-NG/Picocrypt-NG/blob/main/.github/actions/build-windows/action.yml).
 
-## Dependency recovery
-
-Public file transfers can switch from `curl.exe` to foreground BITS and then `Invoke-WebRequest` on recoverable network or HTTP errors. Cancellation and failed integrity checks do not authorize installation.
-
-Reuse working Git or cached MinGit first. If the GitHub API is unavailable, read MinGit metadata from Scoop Main and verify the official GitHub archive. If portable acquisition is unavailable, install Git for Windows via WinGet.
-
-Only All needs NSIS. If all portable mirrors are unavailable, request the exact upstream version from WinGet and verify the compiler.
-
-When a package requires WinGet, the script checks the client, tries to register App Installer, then uses `Microsoft.WinGet.Client` to install or repair WinGet and verifies it again. This may install the NuGet provider and the module from PowerShell Gallery for the current user. `-NoInstall` blocks these changes. Windows policies or missing AppX components can prevent setup.
-
 ## Motivation
 
 I wanted to build Picocrypt NG from the latest commits without having to wait for another official release or remember the environment setup and packaging commands every time.
